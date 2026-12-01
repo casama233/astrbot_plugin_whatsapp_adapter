@@ -2324,12 +2324,11 @@ class WhatsAppPlatformAdapter(Platform):
             lid_jid=self_lid or None,
             pn_jid=self_id or None,
         )
-        self_tokens = {self_public_id} if self_public_id else set()
-        if not self_tokens:
+        if not self_public_id:
             return False
         for token in re.findall(r"@([^\s@,，。:：;；)）(（]+)", text):
             token_id = token.strip().lstrip("+")
-            if token_id and token_id in self_tokens:
+            if token_id == self_public_id:
                 logger.info("WhatsApp @提及文本兜底命中: token=%s self_id=%s self_lid=%s", token, self_id, self_lid)
                 return True
         return False
