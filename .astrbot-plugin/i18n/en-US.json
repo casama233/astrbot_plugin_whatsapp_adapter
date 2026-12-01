@@ -113,6 +113,7 @@
         "refresh_hint": "The QR code refreshes periodically. Use the button below if scanning fails.",
         "connection_failed": "Connection failed",
         "connection_failed_hint": "Could not connect to WhatsApp. Check the network and try again.",
+        "unavailable_hint": "Could not load the current QR code. Refresh the page status and try again.",
         "retry": "Retry",
         "retry_hint": "Retry the connection to get a current QR code.",
         "pairing_title": "Phone scanned. Finishing sign-in…",

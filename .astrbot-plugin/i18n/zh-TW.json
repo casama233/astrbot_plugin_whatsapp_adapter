@@ -113,6 +113,7 @@
         "refresh_hint": "QR Code 會定期更新。掃碼失敗時請使用下方按鈕重新整理。",
         "connection_failed": "連線失敗",
         "connection_failed_hint": "無法連線到 WhatsApp 伺服器，請檢查網路後重試。",
+        "unavailable_hint": "無法讀取目前的二維碼。請重新整理頁面狀態後再試。",
         "retry": "重試",
         "retry_hint": "重試連線並取得目前有效的二維碼。",
         "pairing_title": "手機已掃碼，正在完成登入…",

@@ -74,7 +74,6 @@ const els = {
 let countdown = 5;
 let countdownTimer = null;
 let loggedOutSince = 0;
-let currentConnectionStatus = "unknown";
 let refreshPromise = null;
 let loginActionPromise = null;
 let updateInfo = null;
@@ -300,7 +299,6 @@ function renderDashboard(data) {
   if (!data) return;
   lastStatusData = data;
   const status = data.status || (data.ready ? "connected" : "unknown");
-  currentConnectionStatus = status;
   const isReady = data.ready || status === "connected";
   const isStarting = ["starting", "pairing", "pairing_restart", "resetting", "qr_pending"].includes(status) || data.hasQr;
   setPairCodeAvailable(!isReady);
@@ -344,7 +342,6 @@ function renderSession(data) {
   els.authDir.textContent = data.authDir || "-";
   els.gatewayUrl.textContent = data.baseUrl || "-";
   els.configuredStatus.textContent = data.config ? t("session.configured_yes", "✓ Configured") : t("session.configured_no", "✗ Not synced");
-  if (data.runtimeRequirements) renderRuntime(data.runtimeRequirements);
   const cfg = data.config || {};
   els.policyDm.textContent = cfg.dmPolicy || "-";
   els.policyGroup.textContent = cfg.groupPolicy || "-";
@@ -626,7 +623,7 @@ function renderQr(data) {
     return;
   }
 
-  if (!storageError && data.qrDataUrl) {
+  if (!storageError && data._status === "qr_pending" && data.qrDataUrl) {
     loggedOutSince = 0;
     clearChildren(els.qrWrap);
     const image = document.createElement("img");
@@ -647,7 +644,8 @@ function renderQr(data) {
     loggedOutSince = 0;
   }
   const qrExpired = data._status === "qr_expired";
-  const timedOut = storageError || (isLoggedOut && (qrExpired || (loggedOutSince > 0 && now - loggedOutSince > LOGGED_OUT_TIMEOUT_MS)));
+  const qrUnavailable = data._status === "qr_unavailable";
+  const timedOut = storageError || qrUnavailable || (isLoggedOut && (qrExpired || (loggedOutSince > 0 && now - loggedOutSince > LOGGED_OUT_TIMEOUT_MS)));
   clearChildren(els.qrWrap);
   const placeholder = document.createElement("div");
   placeholder.className = "qr-placeholder";
@@ -660,11 +658,13 @@ function renderQr(data) {
     title.style.fontWeight = "600";
     title.style.color = "#c0392b";
     const failureTitle = storageError ? t("qr.storage_error_title", "Login data could not be saved")
+      : qrUnavailable ? t("status.unreachable", "Unreachable")
       : qrExpired ? t("qr.expired_title", "QR code expired") : t("qr.connection_failed", "Connection failed");
     title.textContent = failureTitle;
     const hint = document.createElement("p");
     hint.style.fontSize = "0.82rem";
     hint.textContent = storageError ? t("qr.storage_error_hint", "Fix server storage space or write permissions, then retry. Keep the current login data.")
+      : qrUnavailable ? t("qr.unavailable_hint", "Could not load the current QR code. Refresh the page status and try again.")
       : qrExpired ? t("qr.expired_hint", "Get a new QR code, then scan the latest code on your phone.") : t("qr.connection_failed_hint", "Could not connect to WhatsApp. Check the network and try again.");
     if (data.lastError) console.debug("WhatsApp last error:", data.lastError);
     const retryButton = document.createElement("button");
@@ -673,13 +673,16 @@ function renderQr(data) {
     retryButton.addEventListener("click", () => {
       loggedOutSince = 0;
       retryButton.disabled = true;
-      restartLoginConnection().catch((error) => log("error", tf("log.restart_failed", "Restart failed: {error}", { error })))
+      const retry = qrUnavailable ? refresh : restartLoginConnection;
+      retry().catch((error) => log("error", qrUnavailable
+        ? tf("log.refresh_failed", "Refresh failed: {error}", { error })
+        : tf("log.restart_failed", "Restart failed: {error}", { error })))
         .finally(() => { retryButton.disabled = false; });
     });
     placeholder.append(icon, title, hint, retryButton);
     els.qrPhase.textContent = failureTitle;
     els.qrPhase.className = "phase-badge error";
-    els.qrHint.textContent = t("qr.retry_hint", "Retry the connection to get a current QR code.");
+    els.qrHint.textContent = qrUnavailable ? "" : t("qr.retry_hint", "Retry the connection to get a current QR code.");
   } else {
     const spinner = document.createElement("div");
     spinner.className = "spinner";
@@ -701,25 +704,29 @@ async function refreshOnce() {
   let status = {};
   let qr = {};
   try {
-    renderRuntime(await bridge.apiGet("runtime"));
-  } catch (error) {
-    if (els.runtimeStatus) {
-      els.runtimeStatus.textContent = t("runtime.check_failed", "Runtime check failed");
-      els.runtimeStatus.style.color = "var(--red, #ff5c6c)";
-    }
-    log("error", tf("log.runtime_failed", "Runtime check failed: {error}", { error }));
-  }
-  try {
     status = await bridge.apiGet("status");
     renderDashboard(status);
     renderSession(status);
     log("info", tf("log.status_refreshed", "Status refreshed: {status}", { status: status.status || "unknown" }));
   } catch (error) {
     log("error", tf("log.status_failed", "Status request failed: {error}", { error }));
+    lastStatusData = null;
     setDot(els.healthDot, "gray");
     setDot(els.gatewayDot, "gray");
     els.metricStatusText.textContent = t("status.unreachable", "Unreachable");
+    els.metricStatusSub.textContent = t("status.unknown", "Unknown");
     els.metricGatewayText.textContent = t("status.unknown", "Unknown");
+    setTag(els.statusText, "gray", t("status.unknown", "Unknown"));
+  }
+  try {
+    renderRuntime(status.runtimeRequirements ?? await bridge.apiGet("runtime"));
+  } catch (error) {
+    lastRuntimeData = null;
+    if (els.runtimeStatus) {
+      els.runtimeStatus.textContent = t("runtime.check_failed", "Runtime check failed");
+      els.runtimeStatus.style.color = "var(--red, #ff5c6c)";
+    }
+    log("error", tf("log.runtime_failed", "Runtime check failed: {error}", { error }));
   }
   try {
     qr = await bridge.apiGet("qr");
@@ -729,6 +736,9 @@ async function refreshOnce() {
     renderQr(qr);
   } catch (error) {
     log("error", tf("log.qr_failed", "QR code request failed: {error}", { error }));
+    const statusCanExplainQr = status.ready || status.lastErrorCode === "auth_storage_unavailable"
+      || ["pairing", "pairing_restart", "qr_expired"].includes(status.status);
+    renderQr({ ...status, _status: statusCanExplainQr ? status.status : "qr_unavailable" });
   }
   const isConnected = status.ready || qr.ready || status.status === "connected";
   els.liveDot.style.animation = isConnected ? "pulse-dot 2s ease-in-out infinite" : "none";
@@ -746,6 +756,7 @@ function startCountdown() {
   countdown = 5;
   if (countdownTimer) clearInterval(countdownTimer);
   countdownTimer = setInterval(() => {
+    if (document.hidden) return;
     countdown -= 1;
     els.refreshCountdown.textContent = `${countdown}s`;
     if (countdown <= 0) {
@@ -783,7 +794,10 @@ function restartLoginConnection() {
 els.refreshBtn.addEventListener("click", handleRefresh);
 els.refreshQrBtn?.addEventListener("click", async () => {
   if (loginActionPromise) return;
-  if (!["connected", "pairing", "pairing_restart"].includes(currentConnectionStatus)) {
+  const state = lastQrData ?? lastStatusData;
+  const phase = state?._status ?? state?.status;
+  if (!refreshPromise && phase && !state.ready
+      && !["connected", "pairing", "pairing_restart", "qr_unavailable"].includes(phase)) {
     try {
       await restartLoginConnection();
     } catch (error) {
@@ -961,6 +975,11 @@ bridge.onContext?.((context) => {
   if (localeChanged) refresh().catch(() => {});
 });
 log("info", t("log.page_loaded", "Management page loaded"));
+document.addEventListener("visibilitychange", () => {
+  if (document.hidden) return;
+  if (lastQrData?.qrDataUrl) renderQr({ ...lastQrData, qrDataUrl: null });
+  handleRefresh();
+});
 startCountdown();
 await refresh().catch((error) => log("error", tf("log.init_failed", "Initialization failed: {error}", { error })));
 await initializeUpdate();
