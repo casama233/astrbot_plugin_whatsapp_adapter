@@ -113,6 +113,7 @@
         "refresh_hint": "二维码定期刷新。扫码失败时点击下方按钮刷新。",
         "connection_failed": "连接失败",
         "connection_failed_hint": "无法连接到 WhatsApp 服务器，请检查网络后重试。",
+        "unavailable_hint": "无法读取当前二维码。请刷新页面状态后重试。",
         "retry": "重试",
         "retry_hint": "重试连接并获取当前有效的二维码。",
         "pairing_title": "手机已扫码，正在完成登录…",
