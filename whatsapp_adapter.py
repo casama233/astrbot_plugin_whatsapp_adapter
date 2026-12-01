@@ -2338,7 +2338,7 @@ class WhatsAppPlatformAdapter(Platform):
         quoted = data.get("quoted")
         if not quoted:
             return False
-        participant = str(quoted.get("participant") or "")
+        participant = str(quoted.get("participantPn") or quoted.get("participant") or "")
         if not participant:
             return False
         self_id = str(data.get("selfJid") or "")

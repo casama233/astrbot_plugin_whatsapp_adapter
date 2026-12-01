@@ -610,15 +610,21 @@ class WhatsAppAdapterCompatibilityTests(unittest.TestCase):
         adapter._message_matches_known_command = lambda _text: False
         committed = []
         adapter.commit_event = committed.append
-        for participant, self_lid, ack_enabled, ack_mode, expected_wake, expected_reactions in (
-            ("999@s.whatsapp.net", "", True, "mentions", True, ["👀"]),
-            ("888@lid", "888@lid", True, "mentions", True, ["👀"]),
-            ("777@s.whatsapp.net", "", True, "mentions", False, []),
-            ("999@s.whatsapp.net", "", False, "mentions", True, []),
-            ("999@s.whatsapp.net", "", True, "never", True, []),
-            ("777@s.whatsapp.net", "", True, "always", False, ["👀"]),
+        for participant, participant_pn, self_lid, ack_enabled, ack_mode, expected_wake, expected_reactions in (
+            ("999@s.whatsapp.net", "", "", True, "mentions", True, ["👀"]),
+            ("888@lid", "", "888@lid", True, "mentions", True, ["👀"]),
+            ("456@lid", "999@s.whatsapp.net", "888@lid", True, "mentions", True, ["👀"]),
+            ("777@s.whatsapp.net", "", "", True, "mentions", False, []),
+            ("999@s.whatsapp.net", "", "", False, "mentions", True, []),
+            ("999@s.whatsapp.net", "", "", True, "never", True, []),
+            ("777@s.whatsapp.net", "", "", True, "always", False, ["👀"]),
         ):
-            with self.subTest(participant=participant, ack_enabled=ack_enabled, ack_mode=ack_mode):
+            with self.subTest(
+                participant=participant,
+                participant_pn=participant_pn,
+                ack_enabled=ack_enabled,
+                ack_mode=ack_mode,
+            ):
                 adapter.config["pre_ack_emoji"] = ack_enabled
                 adapter.config["pre_ack_public"] = ack_mode
                 committed.clear()
@@ -637,6 +643,7 @@ class WhatsAppAdapterCompatibilityTests(unittest.TestCase):
                             "quoted": {
                                 "stanzaId": "bot-answer",
                                 "participant": participant,
+                                "participantPn": participant_pn,
                                 "participantName": "Bot",
                                 "text": "previous answer",
                             },
