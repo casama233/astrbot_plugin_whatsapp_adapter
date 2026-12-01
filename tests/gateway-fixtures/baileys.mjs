@@ -30,6 +30,12 @@ export default function makeSocket({ auth }) {
       if (instance === 1) setTimeout(() => ev.emit('connection.update', {
         connection: 'close', lastDisconnect: { error: { message: 'QR refs attempts ended', output: { statusCode: 408 } } },
       }), 40);
+    } else if (process.env.WA_TEST_LOGIN_FLOW === 'qr-transient-close') {
+      ev.emit('connection.update', { qr: 'fixture-qr-before-close' });
+      setTimeout(() => ev.emit('connection.update', {
+        connection: 'close',
+        lastDisconnect: { error: { message: 'Connection Closed', output: { statusCode: 428 } } },
+      }), 40);
     } else if (process.env.WA_TEST_LOGIN_FLOW === 'linked-connecting') {
       ev.emit('connection.update', { connection: 'connecting' });
     } else {

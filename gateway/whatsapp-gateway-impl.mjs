@@ -2383,9 +2383,10 @@ async function startSocket(opts = {}) {
     if (qr) {
       connectionStatus = "qr_pending";
       latestQr = qr;
+      latestQrDataUrl = null;
       QRCode.toDataURL(qr, { margin: 1, width: 320 })
         .then((dataUrl) => {
-          if (generation !== socketGeneration) return;
+          if (generation !== socketGeneration || latestQr !== qr) return;
           latestQrDataUrl = dataUrl;
           broadcast({ type: "qr", qr, qrDataUrl: dataUrl });
         })
@@ -2429,6 +2430,8 @@ async function startSocket(opts = {}) {
     }
     if (connection === "close") {
       ready = false;
+      latestQr = null;
+      latestQrDataUrl = null;
       stopPresenceTimer();
       clearAlbumBuffers();
       const statusCode = lastDisconnect?.error?.output?.statusCode;
@@ -2438,8 +2441,6 @@ async function startSocket(opts = {}) {
       const qrExpired = !hasLinkedCredentials(state.creds) && /QR refs attempts ended/i.test(errorMsg);
       if (qrExpired) {
         connectionStatus = "qr_expired";
-        latestQr = null;
-        latestQrDataUrl = null;
         broadcast({ type: "status", status: connectionStatus, statusCode, lastError });
         return;
       }
@@ -2447,8 +2448,6 @@ async function startSocket(opts = {}) {
       if (kind === "auth_invalid") {
         selfJid = null;
         selfLid = null;
-        latestQr = null;
-        latestQrDataUrl = null;
       }
       broadcast({ type: "status", status: connectionStatus, statusCode, lastError });
       if (kind === "restart") {

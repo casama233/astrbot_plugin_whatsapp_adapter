@@ -76,6 +76,16 @@ test("expired QR refresh keeps auth and duplicate refreshes reuse the new socket
   assert.equal((await readFile(path.join(gateway.dir, "sockets.txt"), "utf8")).trim().split("\n").length, 2);
 });
 
+test("a temporary disconnect retires the QR before the socket reconnects", async (t) => {
+  const gateway = await startGateway(t, "qr-transient-close");
+  const disconnected = await gateway.until((status) => status.status === "disconnected");
+  const { body: qr } = await gateway.request("/qr");
+  assert.equal(qr.connectionGeneration, disconnected.connectionGeneration);
+  assert.equal(qr.qr, null);
+  assert.equal(qr.qrDataUrl, null);
+  assert.equal(disconnected.hasQr, false);
+});
+
 test("a stale page cannot reset a linked Web account whose registered flag is false", async (t) => {
   const gateway = await startGateway(t, "linked-web");
   const before = await gateway.until((s) => s.ready);
