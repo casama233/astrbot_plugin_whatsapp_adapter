@@ -796,7 +796,8 @@ els.refreshQrBtn?.addEventListener("click", async () => {
   if (loginActionPromise) return;
   const state = lastQrData ?? lastStatusData;
   const phase = state?._status ?? state?.status;
-  if (phase && !state.ready && !["connected", "pairing", "pairing_restart", "qr_unavailable"].includes(phase)) {
+  if (!refreshPromise && phase && !state.ready
+      && !["connected", "pairing", "pairing_restart", "qr_unavailable"].includes(phase)) {
     try {
       await restartLoginConnection();
     } catch (error) {
@@ -975,7 +976,9 @@ bridge.onContext?.((context) => {
 });
 log("info", t("log.page_loaded", "Management page loaded"));
 document.addEventListener("visibilitychange", () => {
-  if (!document.hidden) handleRefresh();
+  if (document.hidden) return;
+  if (lastQrData?.qrDataUrl) renderQr({ ...lastQrData, qrDataUrl: null });
+  handleRefresh();
 });
 startCountdown();
 await refresh().catch((error) => log("error", tf("log.init_failed", "Initialization failed: {error}", { error })));
