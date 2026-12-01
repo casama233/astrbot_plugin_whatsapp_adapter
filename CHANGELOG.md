@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.2.52] - 2026-12-02
+
+- Use the official Baileys 7.0.0 package and its updated WhatsApp Web protocol.
+- Clear stale QR codes when a socket closes or a tab returns. Keep pairing active while the login page refreshes.
+- Reuse runtime details returned by status and pause automatic polling in hidden tabs.
+- Prefer npm from the Node installation resolved through a symlink.
+- Let replies to the bot wake the native handler using the resolved quoted sender identity.
+
 ## [Unreleased]
 
 - Let replies to this bot enter native wake handling and optional mention-mode pre-ack, while preserving quoted-message identity and the handler's choice to stay silent.
