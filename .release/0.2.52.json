@@ -1,0 +1,13 @@
+{
+  "version": "0.2.52",
+  "previous_version": "0.2.51",
+  "date": "2026-12-02",
+  "commit_subject": "restore WhatsApp connection and reduce login page polling",
+  "notes": [
+    "Use the official Baileys 7.0.0 package and its updated WhatsApp Web protocol.",
+    "Clear stale QR codes when a socket closes or a tab returns. Keep pairing active while the login page refreshes.",
+    "Reuse runtime details returned by status and pause automatic polling in hidden tabs.",
+    "Prefer npm from the Node installation resolved through a symlink.",
+    "Let replies to the bot wake the native handler using the resolved quoted sender identity."
+  ]
+}
