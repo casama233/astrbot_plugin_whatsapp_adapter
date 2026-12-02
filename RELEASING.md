@@ -93,4 +93,4 @@ The ZIP is intentionally built with `git archive` and `.gitattributes` export ex
 
 ## Runtime recovery gate
 
-The shared validation now also runs real AstrBot 4.24.2 and 4.28.0 integration on Python 3.12, including native platform-task recovery after quiescence. These two jobs test the same candidate commit and gate publication alongside the six existing OS/Node jobs. [Update recovery and cancellation](docs/update-recovery.md) documents transaction locking, deferred cancellation, account recovery, failure reporting and the remaining operational limits.
+The [shared validation workflow](.github/workflows/validate-runtime.yml) tests the minimum and current AstrBot versions on Python 3.12, including native platform-task recovery after quiescence. Both jobs test the same candidate commit and gate publication alongside the OS and Node.js jobs. [Update recovery and cancellation](docs/update-recovery.md) documents transaction locking, deferred cancellation, account recovery, failure reporting and the remaining operational limits.
