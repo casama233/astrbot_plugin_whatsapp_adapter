@@ -497,9 +497,9 @@ class WhatsAppAdapterPlugin(Star):
             refresh_qr = payload.get("refreshQr", False)
             if not isinstance(refresh_qr, bool):
                 return json_response({"ok": False, "error": "refreshQr 必须是布尔值。"}, status_code=400)
-            await self._ensure_page_gateway()
+            client = await self._page_gateway_client(payload.get("instanceId"))
             logger.info("WhatsApp Gateway %s请求（来自管理页）", "刷新二维码" if refresh_qr else "重启")
-            return json_response(await self.page_client.restart(
+            return json_response(await client.restart(
                 expected_generation=payload.get("expectedGeneration"), refresh_qr=refresh_qr,
             ))
         except WhatsAppGatewayError as exc:

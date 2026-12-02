@@ -18,13 +18,13 @@ class PageAccountRoutingTests(unittest.IsolatedAsyncioTestCase):
         tree = ast.parse((root / "main.py").read_text(encoding="utf-8"))
         names = {
             "_page_adapter", "_page_gateway_client", "_management_scope", "_runtime_profile",
-            "_runtime_requirements", "page_status", "page_runtime", "page_qr",
+            "_runtime_requirements", "page_status", "page_runtime", "page_qr", "page_restart",
         }
         methods = [node for node in ast.walk(tree)
                    if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and node.name in names]
         unit = ast.parse("from __future__ import annotations\n")
         unit.body.extend(methods)
-        self.request = types.SimpleNamespace(query={})
+        self.request = types.SimpleNamespace(query={}, json=AsyncMock(return_value={}))
         self.probe = AsyncMock(return_value={"ready": True, "status": "dependencies_current"})
         self.env = {"__package__": "dashboard_fixture", "request": self.request,
                     "PLUGIN_DIR": root, "PLUGIN_NAME": "whatsapp", "logger": Mock(),
@@ -35,7 +35,8 @@ class PageAccountRoutingTests(unittest.IsolatedAsyncioTestCase):
         def client(port):
             return types.SimpleNamespace(base_url=f"http://127.0.0.1:{port}",
                                          status=AsyncMock(return_value={"ok": True, "status": "qr_pending"}),
-                                         qr=AsyncMock(return_value={"qrDataUrl": f"fixture-{port}"}))
+                                         qr=AsyncMock(return_value={"qrDataUrl": f"fixture-{port}"}),
+                                         restart=AsyncMock(return_value={"ok": True}))
 
         self.primary = client(18789)
         self.secondary = client(18790)
@@ -97,6 +98,14 @@ class PageAccountRoutingTests(unittest.IsolatedAsyncioTestCase):
         data, _ = await self.page.page_status()
         self.assertEqual(data["status"], "error")
         self.assertFalse(data["gatewayHealthy"])
+
+    async def test_qr_refresh_targets_the_selected_account(self):
+        self.request.json.return_value = {"instanceId": "work", "expectedGeneration": 7, "refreshQr": True}
+        data, _ = await self.page.page_restart()
+        self.assertTrue(data["ok"])
+        self.secondary.restart.assert_awaited_once_with(expected_generation=7, refresh_qr=True)
+        self.primary.restart.assert_not_awaited()
+        self.page._ensure_page_gateway.assert_not_awaited()
 
     async def test_unknown_targets_cannot_fall_through_to_the_default(self):
         self.request.query = {"instanceId": "http://127.0.0.1:9999"}
