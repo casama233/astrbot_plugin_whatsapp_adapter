@@ -1,5 +1,15 @@
 # Changelog
 
+## [0.2.53] - 2026-12-02
+
+- Update ws to 8.23.1 to address CVE-2026-140009.
+- Keep an existing Gateway when its WhatsApp socket reports an error. Separate safe QR refresh from an explicit restart.
+- Restore previously connected platform and management-page accounts after an update or rollback.
+- Use the authenticated panel for secondary-account QR and stop printing QR codes for managed Gateways by default.
+- Use a lightweight status request while the page is open and the account is connected.
+- Retain outbound retry payloads across reconnects and expose authenticated receipt diagnostics.
+- Verify native integration with the minimum supported AstrBot and AstrBot 4.30.0.
+
 ## [0.2.52] - 2026-12-02
 
 - Use the official Baileys 7.0.0 package and its updated WhatsApp Web protocol.
