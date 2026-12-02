@@ -85,16 +85,11 @@ whatsapp-hk
 
 ## 如何登录第二个账号
 
-当前 **WhatsApp 登录插件 Page 主要连接默认实例的基准 Gateway**。因此：
+启动 WhatsApp 平台实例后，在 **WhatsApp 登录**管理页选择该账号并扫描它的二维码。默认 Gateway 也提供手机号配对和登出等操作。各账号继续使用独立的端口和认证目录。
 
-- 默认实例：直接使用插件 Page 的二维码 / 手机号配对码。
-- secondary 内置实例：启动平台后，从 AstrBot / Gateway 日志读取该实例打印的二维码并扫码。
-
-Gateway 在未登录时会把二维码输出到终端日志，同时生成供 HTTP `/qr` 使用的 QR 数据。
+AstrBot 托管的 Gateway 默认只在管理页提供二维码。手动运行的 Gateway 仍会在终端显示二维码，可设定 `WA_PRINT_TERMINAL_QR=0` 关掉输出。
 
 不要复制默认实例的认证目录到 secondary。复制凭证会破坏账号隔离，并可能让两个 runtime 争用同一 Linked Device session。
-
-> 当前管理 Page 尚不是一个“多实例账号切换器”。这是 UI 层的已知限制，不影响运行时多实例隔离本身。
 
 ## reload / reconnect 生命周期
 
@@ -181,7 +176,7 @@ data/plugin_data/astrbot_plugin_whatsapp_adapter/
 
 ### 第二个账号没有二维码
 
-当前插件 Page 不会自动切换到 secondary runtime。查看该平台实例启动后的 Gateway 日志二维码。
+先启用并启动第二个平台实例，再按[第二个账号的登录步骤](#如何登录第二个账号)选择它。二维码过期时，在该账号的管理页刷新二维码。
 
 ### 两个账号出现消息串号
 

@@ -267,6 +267,9 @@
         "logout_armed": "Click again to confirm logout"
       },
       "scope": {
+        "account_label": "WhatsApp account",
+        "default_option": "Default Gateway",
+        "secondary_summary": "Viewing {target} at {endpoint}. Use this account's QR code to link it.",
         "waiting": "Checking the Gateway controlled by this page…",
         "default_session": "the default login session",
         "summary": "This page controls {target} at {endpoint}. Pairing, restart, logout and session reset apply to this Gateway.",

@@ -116,7 +116,7 @@ Reply 保留引用语义，群聊回复按原消息作者的传输层身份判�
 - reload / reconnect / bind race 有 runtime owner 防护。
 
 > [!NOTE]
-> 当前 Login Page 主要面向默认基准 Gateway；secondary 内置实例二维码主要从 AstrBot / Gateway 日志获取。
+> 登录第二个账号时，先启动该平台实例，再[从管理页选择账号扫码](multi-instance.md#如何登录第二个账号)。
 
 external Gateway 模式下，同一 `host:port` 不允许被同一 AstrBot 进程内多个 WhatsApp runtime 静默共用。详见 [多实例](multi-instance.md)。
 

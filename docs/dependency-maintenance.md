@@ -30,7 +30,7 @@ QQ / aiocqhttp 的價值是按消息元件能力轉換：圖片與音訊可以�
 
 ## 管理頁預檢
 
-每次重新整理都以設定的 Node 取得版本與 ABI，再核對完整安裝標記及套件樹，不沿用五分鐘的舊結果。`dependenciesInstalled` 表示整份依賴已驗證，不能只用 Baileys 目錄存在判定。
+首次載入、切換帳號、手動重新整理或遇到連線新錯誤時，管理頁會以設定的 Node 取得版本與 ABI，再核對完整安裝標記及套件樹。定時更新只查連線狀態，並在 Node 路徑或管理模式變動時重新檢查依賴。`dependenciesInstalled` 表示整份依賴已驗證，不能只用 Baileys 目錄存在判定。
 
 - `dependencies_current`：依賴已驗證，可直接使用；不要求重新提供 npm。
 - `dependencies_pending`：依賴未驗證，npm 可用，啟動時會嘗試安裝；不顯示為已就緒。

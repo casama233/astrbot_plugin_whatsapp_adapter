@@ -4,7 +4,7 @@ Managed startup and staged updates use one bounded installer: `npm ci --omit=dev
 
 The receipt survives a staged-directory swap, so the next startup can reuse the verified installation on the same host and Node identity. An update initiated by an older updater may still require a first-start reinstall. Release downloads and dependency preparation need network access. Manual `npm ci` removes the receipt.
 
-The Login Page rechecks the configured Node and complete dependency tree on every refresh. It distinguishes verified dependencies, installation needed, missing tooling, and reinstallation blocked by a running managed Gateway. Only a verified tree is ready; having npm available means installation can be attempted. External Gateway mode does not require local Node/npm. Local requirements, Gateway health, and WhatsApp login remain separate signals.
+The Login Page checks the configured Node and complete dependency tree on first load, account changes, manual refresh, and new connection errors. Scheduled refreshes check the connection and rerun the dependency check when the configured Node path or management mode changes. Local requirements, Gateway health, and WhatsApp login remain separate signals. See the [dependency status details](../dependency-maintenance.md) for each check result.
 
 Installation refuses to rebuild a directory used by another managed Gateway. Stop all affected WhatsApp instances before retrying. Staging uses its own directory and can prepare while the live tree remains in use. Ownership survives plugin hot reload within one AstrBot process; independent processes and manually started Gateways must use separate mutable dependency directories.
 

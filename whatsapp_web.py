@@ -8,6 +8,10 @@ except ModuleNotFoundError as exc:
     from quart import Response, request as _quart_request
 
     class _LegacyRequest:
+        @property
+        def query(self):
+            return _quart_request.args
+
         async def json(self, default=None):
             value = await _quart_request.get_json(silent=True)
             return default if value is None else value

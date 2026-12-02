@@ -425,6 +425,7 @@ class GatewayProcess:
         )
         # Preserve explicit roots, including empty (temp-only).
         env.setdefault("WA_MEDIA_ALLOWED_ROOTS", str(astrbot_data_dir))
+        env.setdefault("WA_PRINT_TERMINAL_QR", "0")
         creation_flags = 0
         extra_kwargs: dict[str, Any] = {}
         if os.name == "nt":

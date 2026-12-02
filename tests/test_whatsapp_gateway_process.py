@@ -123,6 +123,21 @@ class DependencyReceiptTests(unittest.TestCase):
 
 
 class GatewayProcessTests(unittest.IsolatedAsyncioTestCase):
+    async def test_managed_gateway_hides_terminal_qr_unless_opted_in(self):
+        for environ, expected in (({}, "0"), ({"WA_PRINT_TERMINAL_QR": "1"}, "1")):
+            with self.subTest(environ=environ), tempfile.TemporaryDirectory() as directory:
+                gateway = process(Path(directory))
+                with (
+                    patch.dict("os.environ", environ, clear=True),
+                    patch.object(gateway, "_ensure_node_runtime", AsyncMock()),
+                    patch.object(gateway, "_ensure_node_dependencies", AsyncMock()),
+                    patch("whatsapp_client.asyncio.create_subprocess_exec", AsyncMock()) as spawn,
+                    patch("whatsapp_client.register_gateway_child"),
+                    patch("whatsapp_client.gateway_security.register_gateway_token"),
+                ):
+                    await gateway.start()
+                self.assertEqual(spawn.await_args.kwargs["env"]["WA_PRINT_TERMINAL_QR"], expected)
+
     async def asyncSetUp(self):
         self.temp = tempfile.TemporaryDirectory()
         self.addCleanup(self.temp.cleanup)

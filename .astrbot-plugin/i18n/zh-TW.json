@@ -267,6 +267,9 @@
         "logout_armed": "再次點擊確認登出"
       },
       "scope": {
+        "account_label": "WhatsApp 帳號",
+        "default_option": "預設 Gateway",
+        "secondary_summary": "正在查看 {endpoint} 的 {target}。請掃描這個帳號的 QR Code 完成連結。",
         "waiting": "正在確認此頁管理的 Gateway…",
         "default_session": "預設登入工作階段",
         "summary": "此頁管理 {target}，位址為 {endpoint}。配對、重啟、登出及重設登入均作用於這個 Gateway。",

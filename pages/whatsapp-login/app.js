@@ -14,6 +14,9 @@ function tf(key, fallback, values = {}) {
 }
 
 const els = {
+  accountPicker: document.getElementById("accountPicker"),
+  accountSelect: document.getElementById("accountSelect"),
+  defaultSessionActions: document.getElementById("defaultSessionActions"),
   operationScope: document.getElementById("operationScope"),
   accountEndpoints: document.getElementById("accountEndpoints"),
   diagnosticsPanel: document.getElementById("diagnosticsPanel"),
@@ -85,6 +88,8 @@ let pairCodeRequestToken = 0;
 let pairCodeCooldownUntil = 0;
 let pairCodeCooldownTimer = null;
 let activeLocale = "en-US";
+let selectedInstanceId = "";
+let selectionGeneration = 0;
 let lastStatusData = null;
 let lastQrData = null;
 let lastRuntimeData = null;
@@ -301,7 +306,7 @@ function renderDashboard(data) {
   const status = data.status || (data.ready ? "connected" : "unknown");
   const isReady = data.ready || status === "connected";
   const isStarting = ["starting", "pairing", "pairing_restart", "resetting", "qr_pending"].includes(status) || data.hasQr;
-  setPairCodeAvailable(!isReady);
+  setPairCodeAvailable(!selectedInstanceId && !isReady);
 
   els.metricStatusText.textContent = isReady
     ? t("status.connected", "Connected")
@@ -352,8 +357,27 @@ function renderSession(data) {
 function renderScope(scope) {
   if (!scope || !els.operationScope) return;
   const target = scope.targetInstanceId || t("scope.default_session", "the default login session");
-  els.operationScope.textContent = tf("scope.summary", "This page controls {target} at {endpoint}. Pairing, restart, logout and session reset apply to this Gateway.", { target, endpoint: scope.endpoint });
-  if (els.accountEndpoints) els.accountEndpoints.textContent = (scope.accounts || []).map((account) => `${account.instanceId}: ${account.endpoint}`).join(" · ") || t("scope.no_accounts", "No active platform instances");
+  const accounts = scope.accounts || [];
+  const message = selectedInstanceId
+    ? tf("scope.secondary_summary", "Viewing {target} at {endpoint}. Use this account's QR code to link it.", { target, endpoint: scope.endpoint })
+    : tf("scope.summary", "This page controls {target} at {endpoint}. Pairing, restart, logout and session reset apply to this Gateway.", { target, endpoint: scope.endpoint });
+  els.operationScope.textContent = message;
+  if (els.accountEndpoints) els.accountEndpoints.textContent = accounts.map((account) => `${account.instanceId}: ${account.endpoint}`).join(" · ") || t("scope.no_accounts", "No active platform instances");
+  if (!els.accountSelect) return;
+  const options = [["", t("scope.default_option", "Default Gateway")]];
+  for (const account of accounts) {
+    if (account.instanceId !== scope.defaultInstanceId) options.push([account.instanceId, account.instanceId]);
+  }
+  if (selectedInstanceId && !options.some(([value]) => value === selectedInstanceId)) {
+    options.push([selectedInstanceId, selectedInstanceId]);
+  }
+  const current = [...els.accountSelect.options];
+  if (current.length !== options.length || options.some(([value, label], index) =>
+    current[index].value !== value || current[index].text !== label)) {
+    els.accountSelect.replaceChildren(...options.map(([value, label]) => new Option(label, value)));
+    els.accountSelect.value = selectedInstanceId;
+  }
+  els.accountPicker.hidden = options.length === 1 && !selectedInstanceId;
 }
 
 function renderDiagnostics(data) {
@@ -673,7 +697,7 @@ function renderQr(data) {
     retryButton.addEventListener("click", () => {
       loggedOutSince = 0;
       retryButton.disabled = true;
-      const retry = qrUnavailable ? refresh : restartLoginConnection;
+      const retry = qrUnavailable || refreshPromise ? refresh : () => restartLoginConnection({ refreshQr: true });
       retry().catch((error) => log("error", qrUnavailable
         ? tf("log.refresh_failed", "Refresh failed: {error}", { error })
         : tf("log.restart_failed", "Restart failed: {error}", { error })))
@@ -700,15 +724,21 @@ function renderQr(data) {
   els.qrWrap.appendChild(placeholder);
 }
 
-async function refreshOnce() {
+async function refreshOnce(generation, probeRuntime) {
+  const current = () => generation === selectionGeneration;
+  const account = selectedInstanceId ? { instanceId: selectedInstanceId } : {};
+  const previousStatus = lastStatusData;
+  const includeRuntime = probeRuntime || !lastRuntimeData;
   let status = {};
   let qr = {};
   try {
-    status = await bridge.apiGet("status");
+    status = await bridge.apiGet("status", includeRuntime ? account : { ...account, runtime: "0" });
+    if (!current()) return;
     renderDashboard(status);
     renderSession(status);
     log("info", tf("log.status_refreshed", "Status refreshed: {status}", { status: status.status || "unknown" }));
   } catch (error) {
+    if (!current()) return;
     log("error", tf("log.status_failed", "Status request failed: {error}", { error }));
     lastStatusData = null;
     setDot(els.healthDot, "gray");
@@ -719,8 +749,18 @@ async function refreshOnce() {
     setTag(els.statusText, "gray", t("status.unknown", "Unknown"));
   }
   try {
-    renderRuntime(status.runtimeRequirements ?? await bridge.apiGet("runtime"));
+    const profile = status.runtimeProfile;
+    const profileChanged = profile && (profile.mode !== lastRuntimeData?.mode
+      || profile.node !== lastRuntimeData?.node?.configured);
+    const connectionError = (previousStatus && !lastStatusData)
+      || (status.gatewayHealthy === false && previousStatus?.gatewayHealthy !== false);
+    if (status.runtimeRequirements || includeRuntime || profileChanged || connectionError) {
+      const runtime = status.runtimeRequirements ?? await bridge.apiGet("runtime", account);
+      if (!current()) return;
+      renderRuntime(runtime);
+    }
   } catch (error) {
+    if (!current()) return;
     lastRuntimeData = null;
     if (els.runtimeStatus) {
       els.runtimeStatus.textContent = t("runtime.check_failed", "Runtime check failed");
@@ -729,12 +769,14 @@ async function refreshOnce() {
     log("error", tf("log.runtime_failed", "Runtime check failed: {error}", { error }));
   }
   try {
-    qr = await bridge.apiGet("qr");
+    qr = status.ready ? { ...status } : await bridge.apiGet("qr", account);
+    if (!current()) return;
     qr.lastError = status.lastError;
     if (!Object.hasOwn(qr, "lastErrorCode")) qr.lastErrorCode = status.lastErrorCode;
     qr._status = qr.status || status.status;
     renderQr(qr);
   } catch (error) {
+    if (!current()) return;
     log("error", tf("log.qr_failed", "QR code request failed: {error}", { error }));
     const statusCanExplainQr = status.ready || status.lastErrorCode === "auth_storage_unavailable"
       || ["pairing", "pairing_restart", "qr_expired"].includes(status.status);
@@ -745,9 +787,12 @@ async function refreshOnce() {
   els.liveDot.style.opacity = isConnected ? "1" : "0.3";
 }
 
-function refresh() {
+function refresh({ probeRuntime = false } = {}) {
   if (!refreshPromise) {
-    refreshPromise = refreshOnce().finally(() => { refreshPromise = null; });
+    const pending = refreshOnce(selectionGeneration, probeRuntime).finally(() => {
+      if (refreshPromise === pending) refreshPromise = null;
+    });
+    refreshPromise = pending;
   }
   return refreshPromise;
 }
@@ -766,20 +811,22 @@ function startCountdown() {
   }, 1000);
 }
 
-function handleRefresh() {
+function handleRefresh({ probeRuntime = false } = {}) {
   countdown = 5;
-  refresh().catch((error) => log("error", tf("log.refresh_failed", "Refresh failed: {error}", { error })));
+  refresh({ probeRuntime }).catch((error) => log("error", tf("log.refresh_failed", "Refresh failed: {error}", { error })));
 }
 
-function restartLoginConnection() {
+function restartLoginConnection({ refreshQr = false } = {}) {
   if (loginActionPromise) return loginActionPromise;
-  const controls = [els.refreshQrBtn, els.restartBtn, els.logoutBtn].filter(Boolean);
+  const controls = [els.refreshQrBtn, els.restartBtn, els.logoutBtn, els.accountSelect].filter(Boolean);
   const disabled = controls.map((button) => button.disabled);
   controls.forEach((button) => { button.disabled = true; button.setAttribute("aria-busy", "true"); });
   clearPairCode({ hide: true });
   log("warn", t("log.restart_start", "Restarting connection…"));
   const expectedGeneration = lastQrData?.connectionGeneration ?? lastStatusData?.connectionGeneration;
   const payload = Number.isInteger(expectedGeneration) ? { expectedGeneration } : {};
+  if (refreshQr) payload.refreshQr = true;
+  if (selectedInstanceId) payload.instanceId = selectedInstanceId;
   loginActionPromise = bridge.apiPost("restart", payload).then(async (result) => {
     log("info", tf("log.restart_result", "Restart result: {status}", { status: result.status || "ok" }));
     await refresh();
@@ -791,7 +838,27 @@ function restartLoginConnection() {
   return loginActionPromise;
 }
 
-els.refreshBtn.addEventListener("click", handleRefresh);
+els.accountSelect?.addEventListener("change", () => {
+  selectedInstanceId = els.accountSelect.value;
+  selectionGeneration += 1;
+  refreshPromise = null;
+  loggedOutSince = 0;
+  disarmLogoutConfirmation();
+  els.defaultSessionActions.hidden = Boolean(selectedInstanceId);
+  els.diagnosticsPanel.hidden = Boolean(selectedInstanceId);
+  els.operationScope.textContent = t("scope.waiting", "Checking the Gateway controlled by this page…");
+  els.runtimeStatus.textContent = t("session.checking", "Checking…");
+  els.runtimeStatus.style.color = "";
+  els.runtimeStatus.removeAttribute("title");
+  renderDashboard({ status: "starting" });
+  renderSession({ status: "starting" });
+  renderQr({ _status: "starting" });
+  setPairCodeAvailable(false);
+  lastRuntimeData = lastStatusData = null;
+  handleRefresh();
+});
+
+els.refreshBtn.addEventListener("click", () => handleRefresh({ probeRuntime: true }));
 els.refreshQrBtn?.addEventListener("click", async () => {
   if (loginActionPromise) return;
   const state = lastQrData ?? lastStatusData;
@@ -799,7 +866,7 @@ els.refreshQrBtn?.addEventListener("click", async () => {
   if (!refreshPromise && phase && !state.ready
       && !["connected", "pairing", "pairing_restart", "qr_unavailable"].includes(phase)) {
     try {
-      await restartLoginConnection();
+      await restartLoginConnection({ refreshQr: true });
     } catch (error) {
       log("error", tf("log.restart_failed", "Restart failed: {error}", { error }));
     }
@@ -867,6 +934,7 @@ els.copyPairCodeBtn?.addEventListener("click", async () => {
 });
 
 els.restartBtn.addEventListener("click", async () => {
+  if (selectedInstanceId) return;
   try {
     await restartLoginConnection();
   } catch (error) {
@@ -875,7 +943,7 @@ els.restartBtn.addEventListener("click", async () => {
 });
 
 els.logoutBtn.addEventListener("click", async () => {
-  if (loginActionPromise) return;
+  if (selectedInstanceId || loginActionPromise) return;
   if (logoutConfirmGate.activate() === "armed") {
     armLogoutConfirmation();
     return;
