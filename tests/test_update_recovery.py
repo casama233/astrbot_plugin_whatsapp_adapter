@@ -32,7 +32,7 @@ ROOT = Path(__file__).resolve().parents[1]
 def updater_class(live, active, swap=atomic_swap_plugin):
     tree = ast.parse((ROOT / 'main.py').read_text(encoding='utf-8'))
     original = next(n for n in tree.body if isinstance(n, ast.ClassDef) and n.name == 'WhatsAppAdapterPlugin')
-    names = {'_perform_update', '_commit_update', '_quiesce_update_runtime',
+    names = {'_perform_update', '_commit_update', '_snapshot_connected_adapters', '_quiesce_update_runtime',
              '_resume_quiesced_runtime', '_verify_adapter_health', '_verify_update_health',
              '_reload_after_update', '_rollback_update'}
     methods = [n for n in original.body if isinstance(n, ast.AsyncFunctionDef) and n.name in names]
@@ -338,6 +338,33 @@ class UpdateRecoveryTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn('old runtime unhealthy', self.states[-1]['rollbackError'])
         self.assertTrue((self.root / 'work' / self.tx).exists())
         self.assertFalse(self.lock.exists())
+
+    async def test_update_rolls_back_when_a_previously_connected_account_cannot_reconnect(self):
+        linked, _ = await self.account('linked')
+        linked.client.health.return_value = {'ok': True, 'ready': True}
+        await self.account('waiting-for-qr', managed=False)
+        self.plugin._reload_after_update = types.MethodType(type(self.plugin)._reload_after_update, self.plugin)
+
+        async def reload(_):
+            old_version = (self.live / 'payload').read_text() == 'old'
+            self.registered.version = '0.2.46' if old_version else self.release.version
+            for config in self.configs:
+                await self.restart(config)
+                self.restored[config['id']].client.health.return_value = {
+                    'ok': True, 'ready': old_version and config['id'] == 'linked',
+                }
+            return True, ''
+
+        async def verify(pid, **kwargs):
+            await type(self.plugin)._verify_adapter_health(self.plugin, pid, attempts=1, **kwargs)
+
+        self.manager.reload.side_effect = reload
+        self.plugin._verify_adapter_health = verify
+        await self.perform()
+        self.assertEqual(self.states[-1]['phase'], 'failed')
+        self.assertTrue(self.states[-1]['rolledBack'])
+        self.assertIn('WhatsApp login did not reconnect', self.states[-1]['error'])
+        self.assertEqual((self.live / 'payload').read_text(), 'old')
 
     async def test_failed_health_stops_new_runtime_before_restoring_files(self):
         self.plugin._reload_after_update = types.MethodType(type(self.plugin)._reload_after_update, self.plugin)

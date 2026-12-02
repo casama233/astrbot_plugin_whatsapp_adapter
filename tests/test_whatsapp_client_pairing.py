@@ -37,9 +37,11 @@ class WhatsAppClientPairingTests(unittest.IsolatedAsyncioTestCase):
             calls.append((method, path, json_data))
             return {"ok": True}
         client._request = request
-        await client.restart(expected_generation=7)
+        await client.restart(expected_generation=7, refresh_qr=True)
         await client.restart()
-        self.assertEqual(calls, [("POST", "/restart", {"expectedGeneration": 7}), ("POST", "/restart", {})])
+        self.assertEqual(
+            calls, [("POST", "/restart", {"expectedGeneration": 7, "refreshQr": True}), ("POST", "/restart", {})],
+        )
 
     async def test_pair_code_posts_only_the_supplied_phone(self) -> None:
         client = WhatsAppGatewayClient("http://127.0.0.1:18789")

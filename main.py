@@ -453,9 +453,14 @@ class WhatsAppAdapterPlugin(Star):
             payload = await request.json(default={})
             if not isinstance(payload, dict):
                 return json_response({"ok": False, "error": "请求数据必须是 JSON 对象。"}, status_code=400)
+            refresh_qr = payload.get("refreshQr", False)
+            if not isinstance(refresh_qr, bool):
+                return json_response({"ok": False, "error": "refreshQr 必须是布尔值。"}, status_code=400)
             await self._ensure_page_gateway()
-            logger.info("WhatsApp Gateway 重启（来自管理页）")
-            return json_response(await self.page_client.restart(expected_generation=payload.get("expectedGeneration")))
+            logger.info("WhatsApp Gateway %s请求（来自管理页）", "刷新二维码" if refresh_qr else "重启")
+            return json_response(await self.page_client.restart(
+                expected_generation=payload.get("expectedGeneration"), refresh_qr=refresh_qr,
+            ))
         except WhatsAppGatewayError as exc:
             status = int(exc.status_code or 0)
             return json_response({"ok": False, "error": str(exc)}, status_code=status if 400 <= status < 500 else 502)
@@ -792,6 +797,7 @@ class WhatsAppAdapterPlugin(Star):
         # references BEFORE the first stop so partial quiescence is recoverable.
         adapters = list(get_active_whatsapp_adapters())
         adapter_ids = [str(adapter.meta().id) for adapter in adapters]
+        connected_adapter_ids = await self._snapshot_connected_adapters(adapters)
         child = getattr(self.page_gateway_process, "process", None)
         restore_page = child is not None and child.returncode is None
         swapped = False
@@ -820,6 +826,7 @@ class WhatsAppAdapterPlugin(Star):
             await self._reload_after_update(
                 manager, release, backup_dir, work_dir,
                 transaction_id=transaction_id, sha256=sha256, swap_strategy=swap_strategy,
+                connected_adapter_ids=connected_adapter_ids,
             )
         except Exception as exc:
             message = self._safe_update_error(exc)
@@ -827,11 +834,14 @@ class WhatsAppAdapterPlugin(Star):
                 await self._rollback_update(
                     manager, release, backup_dir, work_dir,
                     transaction_id=transaction_id, reload_error=message,
+                    connected_adapter_ids=connected_adapter_ids,
                 )
                 return
             recovery_error = None
             try:
-                await self._resume_quiesced_runtime(adapter_ids, restore_page=restore_page)
+                await self._resume_quiesced_runtime(
+                    adapter_ids, restore_page=restore_page, connected_adapter_ids=connected_adapter_ids,
+                )
             except Exception as recovery_exc:
                 recovery_error = self._safe_update_error(recovery_exc)
                 logger.exception("更新失败后旧运行时恢复失败: %s", recovery_error)
@@ -877,6 +887,17 @@ class WhatsAppAdapterPlugin(Star):
         except RuntimeError as exc:
             raise PluginUpdateError(str(exc)) from exc
 
+    async def _snapshot_connected_adapters(self, adapters) -> frozenset[str]:
+        async def is_connected(adapter) -> bool:
+            try:
+                health = await asyncio.wait_for(adapter.client.health(), timeout=4)
+                return health.get("ready") is True
+            except Exception:
+                return False
+
+        connected = await asyncio.gather(*(is_connected(adapter) for adapter in adapters))
+        return frozenset(str(adapter.meta().id) for adapter, ready in zip(adapters, connected) if ready)
+
     async def _quiesce_update_runtime(self, adapters) -> None:
         errors: list[str] = []
         try:
@@ -906,7 +927,9 @@ class WhatsAppAdapterPlugin(Star):
         if errors:
             raise PluginUpdateError("无法安全停止旧运行时：" + "；".join(errors))
 
-    async def _resume_quiesced_runtime(self, adapter_ids, *, restore_page=False) -> None:
+    async def _resume_quiesced_runtime(
+        self, adapter_ids, *, restore_page=False, connected_adapter_ids: frozenset[str] = frozenset(),
+    ) -> None:
         pm = getattr(self.context, "platform_manager", None)
         errors = []
         for pid in adapter_ids:
@@ -920,7 +943,7 @@ class WhatsAppAdapterPlugin(Star):
                 if config is None or not config.get("enable", False):
                     continue
                 await pm.reload(dict(config))
-                await self._verify_adapter_health(pid)
+                await self._verify_adapter_health(pid, require_ready=pid in connected_adapter_ids)
             except Exception as exc:
                 errors.append(f"{pid}: {exc}")
         if restore_page:
@@ -932,7 +955,7 @@ class WhatsAppAdapterPlugin(Star):
         if errors:
             raise PluginUpdateError("无法恢复旧 WhatsApp 运行时：" + "；".join(errors))
 
-    async def _verify_adapter_health(self, pid: str, *, attempts: int = 30) -> None:
+    async def _verify_adapter_health(self, pid: str, *, attempts: int = 30, require_ready: bool = False) -> None:
         pm = getattr(self.context, "platform_manager", None)
         last_error: BaseException | None = None
         for attempt in range(attempts):
@@ -947,10 +970,10 @@ class WhatsAppAdapterPlugin(Star):
                 last_error = RuntimeError("adapter run task is not active")
             else:
                 try:
-                    # HTTP health, not WhatsApp login readiness. External Gateway
-                    # recovery must also be verified, without managing its process.
-                    await asyncio.wait_for(inst.client.health(), timeout=4)
-                    return
+                    health = await asyncio.wait_for(inst.client.health(), timeout=4)
+                    if not require_ready or health.get("ready") is True:
+                        return
+                    last_error = RuntimeError("WhatsApp login did not reconnect")
                 except Exception as exc:
                     last_error = exc
             if attempt + 1 < attempts:
@@ -962,6 +985,7 @@ class WhatsAppAdapterPlugin(Star):
         manager: Any,
         release: ReleaseDetails,
         *, expected_version: str | None = None,
+        connected_adapter_ids: frozenset[str] = frozenset(),
     ) -> None:
         expected_version = expected_version or release.version
         registered = manager.context.get_registered_star(PLUGIN_NAME)
@@ -983,7 +1007,7 @@ class WhatsAppAdapterPlugin(Star):
             pid = str(config.get("id") or "").strip()
             if not pid:
                 raise PluginUpdateError("存在启用但缺少 id 的 WhatsApp 平台配置")
-            await self._verify_adapter_health(pid)
+            await self._verify_adapter_health(pid, require_ready=pid in connected_adapter_ids)
 
     async def _reload_after_update(
         self,
@@ -995,6 +1019,7 @@ class WhatsAppAdapterPlugin(Star):
         transaction_id: str,
         sha256: str,
         swap_strategy: str,
+        connected_adapter_ids: frozenset[str] = frozenset(),
     ) -> None:
         await asyncio.sleep(0.5)
         try:
@@ -1019,7 +1044,7 @@ class WhatsAppAdapterPlugin(Star):
                 )
             except Exception as state_exc:
                 logger.warning("健康检查阶段状态写入失败: %s", state_exc)
-            await self._verify_update_health(manager, release)
+            await self._verify_update_health(manager, release, connected_adapter_ids=connected_adapter_ids)
         except Exception as exc:
             reload_error = self._safe_update_error(exc)
             logger.exception("WhatsApp 插件新版本未通过重载/健康闸门，正在回滚: %s", reload_error)
@@ -1030,6 +1055,7 @@ class WhatsAppAdapterPlugin(Star):
                 work_dir,
                 transaction_id=transaction_id,
                 reload_error=reload_error,
+                connected_adapter_ids=connected_adapter_ids,
             )
             return
 
@@ -1069,6 +1095,7 @@ class WhatsAppAdapterPlugin(Star):
         *,
         transaction_id: str,
         reload_error: str,
+        connected_adapter_ids: frozenset[str] = frozenset(),
     ) -> None:
         try:
             self._write_update_state(
@@ -1117,7 +1144,9 @@ class WhatsAppAdapterPlugin(Star):
                 raise PluginUpdateError(
                     f"回滚版本校验失败：期望 {PLUGIN_VERSION}，实际 {restored_version or '未注册'}"
                 )
-            await self._verify_update_health(manager, release, expected_version=PLUGIN_VERSION)
+            await self._verify_update_health(
+                manager, release, expected_version=PLUGIN_VERSION, connected_adapter_ids=connected_adapter_ids,
+            )
         except Exception as exc:
             rollback_error = self._safe_update_error(exc)
             logger.exception("WhatsApp 插件自动回滚失败: %s", rollback_error)
@@ -1269,7 +1298,7 @@ class WhatsAppAdapterPlugin(Star):
         return None
 
     async def _ensure_page_gateway_unlocked(self) -> None:
-        self._bind_page_client_to_managed_gateway()
+        managed_gateway = self._bind_page_client_to_managed_gateway()
         await self.page_client.start()
         try:
             health = await self.page_client.health()
@@ -1281,8 +1310,14 @@ class WhatsAppAdapterPlugin(Star):
             # never repair an unknown credential.
             if exc.status_code == 401:
                 raise
+            # The Gateway answered. Its socket can be unhealthy while the HTTP
+            # process still owns the port and serves status and recovery actions.
+            if exc.status_code == 503:
+                return
         except Exception:
             pass
+        if managed_gateway is not None and managed_gateway is not self.page_gateway_process:
+            return
         if not self.config.get("auto_start_gateway", True):
             logger.info("WhatsApp 管理页自动启动已关闭，Gateway 需外部运行于 %s", self._base_url)
             return

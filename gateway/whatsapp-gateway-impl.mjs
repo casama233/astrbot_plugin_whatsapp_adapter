@@ -2791,13 +2791,22 @@ const server = createServer(async (req, res) => {
         sendJson(res, 400, { ok: false, error: "expectedGeneration must be a non-negative integer" });
         return;
       }
+      if (body.refreshQr !== undefined && typeof body.refreshQr !== "boolean") {
+        sendJson(res, 400, { ok: false, error: "refreshQr must be a boolean" });
+        return;
+      }
       const requestedGeneration = body.expectedGeneration ?? socketGeneration;
       const result = await enqueueSocketTransition("restart", async () => {
         // Repeated clicks observing the old socket must not retire its replacement.
         if (socketGeneration !== requestedGeneration) {
           return { ok: true, status: connectionStatus, sessionId: currentSessionId };
         }
-        if (["session_invalid", "logged_out"].includes(connectionStatus)) {
+        const invalidSession = ["session_invalid", "logged_out"].includes(connectionStatus);
+        if (body.refreshQr && (ready || ["pairing", "pairing_restart"].includes(connectionStatus)
+            || (!invalidSession && hasLinkedCredentials(socket?.authState?.creds)))) {
+          return { ok: true, status: connectionStatus, sessionId: currentSessionId };
+        }
+        if (invalidSession) {
           return resetSocketSession("manual_restart_invalid_session");
         }
         // QR expiry ends its transport, not the underlying authentication session.

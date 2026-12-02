@@ -10,11 +10,11 @@ Download and dependency preparation remain cancellable. Threaded archive extract
 
 Quiescing, directory replacement, reload, health verification and any rollback run as one protected operation. A caller cancellation request is deferred until this operation has settled, including repeated cancellation requests. The transaction lock stays held throughout. A successfully completed update remains `completed`; cancellation does not overwrite its real outcome with a generic failure.
 
-Recovery uses the account IDs captured before stopping (not a fresh active-registry lookup) and AstrBot's full `PlatformManager.reload` path. It verifies both the new run task and the Gateway HTTP health response. Accounts disabled or removed in the meantime are not restarted. A previously running management-page Gateway is recovered when necessary. Failure of one account does not skip recovery attempts for the others.
+Recovery uses the account IDs captured before stopping and AstrBot's full `PlatformManager.reload` path. It checks the new run task and the Gateway HTTP health response. When an enabled account was connected before the update, the check also waits for WhatsApp login to reconnect. Accounts that were already offline or waiting for a QR code only need to pass the HTTP check. Recovery respects changes to enabled accounts and attempts to restore each one when another fails.
 
 If new-version health fails, its running Gateways/tasks are stopped before restoring the backup. The restored version must pass runtime health too: successful plugin registration alone is insufficient. Failed recovery is reported as `recoveryError` or `rollbackError`; staging/remaining backup directories are retained for inspection, not silently discarded.
 
-HTTP health is not a WhatsApp login or message-delivery test. Forced process termination, power loss, external processes modifying the same installation, and filesystem failures beyond the updater's rollback capabilities still require operator recovery. Keep separate code and authentication-data backups.
+The update check verifies reconnection for previously connected accounts without sending a test message. Forced process termination, power loss, external processes modifying the same installation, and filesystem failures beyond the updater's rollback capabilities still require operator recovery. Keep separate code and authentication-data backups.
 
 ## Continuous evidence
 

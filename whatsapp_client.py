@@ -305,8 +305,12 @@ class WhatsAppGatewayClient:
             payload["endTimestampMs"] = end_timestamp_ms
         return await self._request("POST", "/send/event", json_data=payload)
 
-    async def restart(self, expected_generation: int | None = None) -> dict[str, Any]:
+    async def restart(
+        self, expected_generation: int | None = None, *, refresh_qr: bool = False,
+    ) -> dict[str, Any]:
         payload = {} if expected_generation is None else {"expectedGeneration": expected_generation}
+        if refresh_qr:
+            payload["refreshQr"] = True
         return await self._request("POST", "/restart", json_data=payload)
 
     async def logout(self) -> dict[str, Any]:

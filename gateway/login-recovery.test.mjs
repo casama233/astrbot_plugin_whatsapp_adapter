@@ -67,7 +67,10 @@ async function startGateway(t, mode) {
 test("expired QR refresh keeps auth and duplicate refreshes reuse the new socket", async (t) => {
   const gateway = await startGateway(t, "qr-expiry");
   const before = await gateway.until((s) => s.status === "qr_expired");
-  const requests = await Promise.all([gateway.request("/restart", "POST", { expectedGeneration: before.connectionGeneration }), gateway.request("/restart", "POST", { expectedGeneration: before.connectionGeneration })]);
+  const refresh = { expectedGeneration: before.connectionGeneration, refreshQr: true };
+  const requests = await Promise.all([
+    gateway.request("/restart", "POST", refresh), gateway.request("/restart", "POST", refresh),
+  ]);
   assert.ok(requests.every((r) => r.status === 200));
   const after = await gateway.until((s) => s.status === "qr_pending" && s.hasQr);
   assert.equal(after.sessionId, before.sessionId);
@@ -84,6 +87,24 @@ test("a temporary disconnect retires the QR before the socket reconnects", async
   assert.equal(qr.qr, null);
   assert.equal(qr.qrDataUrl, null);
   assert.equal(disconnected.hasQr, false);
+});
+
+test("QR refresh cannot interrupt pairing or a linked account, while explicit restart can", async (t) => {
+  for (const [mode, expectedStatus] of [
+    ["qr-pairing", "pairing"], ["linked-web", "connected"], ["linked-connecting", "starting"],
+  ]) {
+    const gateway = await startGateway(t, mode);
+    const before = await gateway.until((s) => s.connectionGeneration > 0 && s.status === expectedStatus);
+    const refresh = { expectedGeneration: before.connectionGeneration, refreshQr: true };
+    assert.equal((await gateway.request("/restart", "POST", refresh)).status, 200);
+    const after = (await gateway.request("/status")).body;
+    assert.equal(after.connectionGeneration, before.connectionGeneration);
+    assert.equal(after.status, expectedStatus);
+    if (mode === "qr-pairing") {
+      assert.equal((await gateway.request("/restart", "POST", { expectedGeneration: before.connectionGeneration })).status, 200);
+      await gateway.until((s) => s.connectionGeneration > before.connectionGeneration);
+    }
+  }
 });
 
 test("a stale page cannot reset a linked Web account whose registered flag is false", async (t) => {
