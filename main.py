@@ -1054,13 +1054,7 @@ class WhatsAppAdapterPlugin(Star):
                 f"重载后的插件版本不匹配：期望 {expected_version}，实际 {registered_version or '未注册'}"
             )
 
-        if page_was_ready is not None:
-            await self._restore_update_page_gateway(
-                getattr(registered, "star_cls", None), require_ready=page_was_ready,
-            )
         pm = getattr(self.context, "platform_manager", None)
-        if pm is None:
-            return
         enabled = [
             config
             for config in list(getattr(pm, "platforms_config", []) or [])
@@ -1071,6 +1065,10 @@ class WhatsAppAdapterPlugin(Star):
             if not pid:
                 raise PluginUpdateError("存在启用但缺少 id 的 WhatsApp 平台配置")
             await self._verify_adapter_health(pid, require_ready=pid in connected_adapter_ids)
+        if page_was_ready is not None:
+            await self._restore_update_page_gateway(
+                getattr(registered, "star_cls", None), require_ready=page_was_ready,
+            )
 
     async def _reload_after_update(
         self,

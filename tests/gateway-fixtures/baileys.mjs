@@ -1,11 +1,13 @@
 // The real protocol library/auth serializer runs; only the remote socket is fake.
 export * from '../../node_modules/@whiskeysockets/baileys/lib/index.js';
+import { proto } from '../../node_modules/@whiskeysockets/baileys/lib/index.js';
 import { EventEmitter } from 'node:events';
 import { appendFile, mkdir } from 'node:fs/promises';
 import path from 'node:path';
 import { appendFileSync } from 'node:fs';
 let socketCount = 0;
-export default function makeSocket({ auth }) {
+const deliveryKey = { id: 'fixture-send', remoteJid: '15550001@s.whatsapp.net', fromMe: true };
+export default function makeSocket({ auth, getMessage }) {
   const instance = ++socketCount;
   if (process.env.WA_TEST_SOCKET_LOG) appendFileSync(process.env.WA_TEST_SOCKET_LOG, `${instance}\n`);
   if (process.env.WA_TEST_LOGIN_FLOW === 'linked-connecting') auth.creds.me = { id: '15550000:1@s.whatsapp.net' };
@@ -17,6 +19,13 @@ export default function makeSocket({ auth }) {
       participants: [{ id: '15550001@s.whatsapp.net', admin: 'superadmin' }] }),
     sendMessage: async (to, payload) => {
       await appendFile(process.env.WA_TEST_SEND_LOG, JSON.stringify({ to, payload }) + '\n');
+      if (process.env.WA_TEST_RETRY_LOG && payload.text) {
+        const key = { ...deliveryKey, remoteJid: to };
+        setImmediate(() => ev.emit('messages.update', [
+          { key, update: { status: proto.WebMessageInfo.Status.DELIVERY_ACK } },
+        ]));
+        return { key, message: { conversation: payload.text } };
+      }
       return { key: { id: 'fixture-send', remoteJid: to }, message: payload };
     },
   };
@@ -42,6 +51,14 @@ export default function makeSocket({ auth }) {
       ev.emit('connection.update', { connection: 'connecting' });
     } else {
       if (process.env.WA_TEST_LOGIN_FLOW === 'linked-web') auth.creds.me = { id: '15550000:1@s.whatsapp.net' };
+      if (process.env.WA_TEST_RETRY_LOG && instance > 1) {
+        const prior = await getMessage?.(deliveryKey);
+        const wrongChat = await getMessage?.({ ...deliveryKey, remoteJid: '15550002@s.whatsapp.net' });
+        await appendFile(process.env.WA_TEST_RETRY_LOG, JSON.stringify({
+          retryText: prior?.conversation ?? null,
+          wrongChat: wrongChat?.conversation ?? null,
+        }) + '\n');
+      }
       ev.emit('connection.update', { connection: 'open' });
       ev.emit('creds.update', {});
     }

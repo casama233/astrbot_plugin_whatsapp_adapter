@@ -309,9 +309,8 @@ class WhatsAppGatewayClient:
         self, expected_generation: int | None = None, *, refresh_qr: bool = False,
     ) -> dict[str, Any]:
         payload = {} if expected_generation is None else {"expectedGeneration": expected_generation}
-        if refresh_qr:
-            payload["refreshQr"] = True
-        return await self._request("POST", "/restart", json_data=payload)
+        path = "/qr/refresh" if refresh_qr else "/restart"
+        return await self._request("POST", path, json_data=payload)
 
     async def logout(self) -> dict[str, Any]:
         return await self._request("POST", "/logout", json_data={})

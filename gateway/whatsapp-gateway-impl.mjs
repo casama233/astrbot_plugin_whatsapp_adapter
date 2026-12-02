@@ -34,6 +34,11 @@ import {
   findChatMessage as findChatMessageByIdentity,
 } from "./message-cache.mjs";
 import {
+  createOutboundRetryStore,
+  installReliableOutbound,
+  outgoingRetryMessage,
+} from "./outbound-delivery.mjs";
+import {
   inboundMediaDownloadContext,
   removePartialInboundMedia,
 } from "./media-download-compat.mjs";
@@ -74,6 +79,7 @@ import {
   pairingCodeAvailability,
 } from "./pairing-code-compat.mjs";
 import { buildWhatsAppProxyConfig } from "./proxy-compat.mjs";
+import { createDeliveryDiagnostics, observeDeliveryEvents, submitObservedPresence } from "./delivery-diagnostics.mjs";
 import { isAuthorizedGatewayRequest, prepareSafeMediaSource } from "./security-runtime.mjs";
 import { settleWithin } from "./stability-runtime.mjs";
 import { envDurationMs, pipeWithWatchdog, withDeadline, writeBoundedSse } from "./stability-runtime.mjs";
@@ -140,6 +146,11 @@ const mentionDirectoriesByChat = new Map();
 const mentionDisplayNames = new Map();
 const maxKnownContacts = 10000;
 const runtimeIdentities = new RuntimeIdentityRegistry();
+const deliveryDiagnostics = createDeliveryDiagnostics({
+  statuses: proto.WebMessageInfo.Status,
+  aliases: chat => runtimeIdentities.aliases(chat),
+});
+let outboundRetryStore = null;
 let runtimeIdentityPersistQueue = Promise.resolve();
 let activeCredsSaveQueue = Promise.resolve();
 let activeSaveCreds = null;
@@ -707,21 +718,28 @@ async function sendReplyPresence(state, to) {
   // `composing` and `paused` are scoped to a chat.  When persistent online is
   // disabled, briefly become available for a reply so the contact sees the
   // real response activity, then explicitly return offline afterwards.
+  const sendingSocket = socket;
+  const isCurrent = () => sendingSocket === socket;
+  const submit = (value) => submitObservedPresence(sendingSocket, deliveryDiagnostics, value, to, isCurrent);
   if (state === "composing" && !runtimeConfig.markOnline) {
-    await socket.sendPresenceUpdate("available");
+    await submit("available");
+    if (!isCurrent()) return;
     lastPresenceAt = new Date().toISOString();
   }
 
   if (state === "paused") {
     try {
-      await socket.sendPresenceUpdate("paused", to);
+      await submit("paused");
     } finally {
-      if (!runtimeConfig.markOnline) await sendUnavailablePresence();
+      if (!runtimeConfig.markOnline && isCurrent() && ready) {
+        await submit("unavailable");
+        if (isCurrent()) lastPresenceAt = null;
+      }
     }
     return;
   }
 
-  await socket.sendPresenceUpdate(state, to);
+  await submit(state);
 }
 
 function startPresenceTimer() {
@@ -1307,8 +1325,12 @@ async function relayProtoContent(jid, contentObj, body) {
   if (ephemeral) options.ephemeralExpiration = ephemeral;
   const message = proto.Message.fromObject(contentObj);
   const waMsg = generateWAMessageFromContent(jid, message, options);
-  await socket.relayMessage(jid, waMsg.message, { messageId: waMsg.key.id });
-  cacheChatMessage(messageCache, waMsg, maxMessageCacheSize);
+  const sendingSocket = socket;
+  await sendingSocket.relayMessage(jid, waMsg.message, { messageId: waMsg.key.id });
+  if (sendingSocket === socket) {
+    deliveryDiagnostics.rememberSent(waMsg.key);
+    cacheChatMessage(messageCache, waMsg, maxMessageCacheSize);
+  }
   return { ok: true, id: waMsg.key.id, key: waMsg.key };
 }
 
@@ -2101,6 +2123,8 @@ async function activateFreshAuthSession(reason) {
   await rename(tempPointer, activeSessionFile);
   currentSessionId = sessionId;
   currentAuthDir = nextDir;
+  outboundRetryStore = null;
+  deliveryDiagnostics.clear();
   return sessionId;
 }
 
@@ -2246,6 +2270,13 @@ async function startSocket(opts = {}) {
   connectionStatus = "starting";
   await mkdir(currentAuthDir, { recursive: true });
   const { state, saveCreds } = await useMultiFileAuthState(currentAuthDir);
+  // One store per auth session also serializes writes across socket reconnects.
+  const outgoingStore = outboundRetryStore ??= await createOutboundRetryStore({
+    filename: path.join(currentAuthDir, "astrbot-outbound-retry-v1.json"),
+    encode: (message) => proto.Message.encode(message).finish(),
+    decode: (bytes) => proto.Message.decode(bytes),
+    onError: (error) => log.warn({ name: error?.name, code: error?.code }, "outgoing retry cache unavailable"),
+  });
   // Shutdown can begin while auth state is being read from disk. Do not create
   // a fresh WebSocket after the graceful-stop sequence has already started.
   if (shuttingDown) return { ok: false, status: "stopping" };
@@ -2256,9 +2287,20 @@ async function startSocket(opts = {}) {
     markOnlineOnConnect: Boolean(runtimeConfig.markOnline),
     browser: Browsers.macOS("Chrome"),
     syncFullHistory: false,
+    getMessage: async (key) => {
+      if (generation !== socketGeneration) return undefined;
+      return outgoingRetryMessage(outgoingStore, key, (chat) => runtimeIdentities.aliases(chat))
+        || findChatMessage(messageCache, key?.remoteJid, key?.id)?.message;
+    },
     ...whatsappProxySocketOptions,
   });
   socket = socketForGeneration;
+  const isCurrent = () => generation === socketGeneration && socketForGeneration === socket;
+  installReliableOutbound(socketForGeneration, outgoingStore, {
+    onSent: (key) => { if (isCurrent()) deliveryDiagnostics.rememberSent(key); },
+    onError: (error) => log.warn({ name: error?.name, code: error?.code }, "failed to retain outgoing retry payload"),
+  });
+  observeDeliveryEvents(socketForGeneration, deliveryDiagnostics, isCurrent);
 
   let credsSaveQueue = Promise.resolve();
   activeCredsSaveQueue = credsSaveQueue;
@@ -2682,6 +2724,11 @@ const server = createServer(async (req, res) => {
       setImmediate(() => void gracefulShutdown("api_shutdown", 0));
       return;
     }
+    if (req.method === "GET" && url.pathname === "/diagnostics/delivery") {
+      res.setHeader("cache-control", "no-store");
+      sendJson(res, 200, { ok: true, ...deliveryDiagnostics.snapshot() });
+      return;
+    }
     if (req.method === "GET" && url.pathname === "/status") {
       sendJson(res, 200, statusPayload());
       return;
@@ -2786,14 +2833,11 @@ const server = createServer(async (req, res) => {
       sendJson(res, 200, { ok: true, pnJid: resolved });
       return;
     }
-    if (req.method === "POST" && url.pathname === "/restart") {
+    if (req.method === "POST" && ["/restart", "/qr/refresh"].includes(url.pathname)) {
+      const refreshQr = url.pathname === "/qr/refresh";
       const body = await readJson(req);
       if (body.expectedGeneration !== undefined && (!Number.isInteger(body.expectedGeneration) || body.expectedGeneration < 0)) {
         sendJson(res, 400, { ok: false, error: "expectedGeneration must be a non-negative integer" });
-        return;
-      }
-      if (body.refreshQr !== undefined && typeof body.refreshQr !== "boolean") {
-        sendJson(res, 400, { ok: false, error: "refreshQr must be a boolean" });
         return;
       }
       const requestedGeneration = body.expectedGeneration ?? socketGeneration;
@@ -2803,7 +2847,7 @@ const server = createServer(async (req, res) => {
           return { ok: true, status: connectionStatus, sessionId: currentSessionId };
         }
         const invalidSession = ["session_invalid", "logged_out"].includes(connectionStatus);
-        if (body.refreshQr && (ready || ["pairing", "pairing_restart"].includes(connectionStatus)
+        if (refreshQr && (ready || ["pairing", "pairing_restart"].includes(connectionStatus)
             || (!invalidSession && hasLinkedCredentials(socket?.authState?.creds)))) {
           return { ok: true, status: connectionStatus, sessionId: currentSessionId };
         }
@@ -3274,6 +3318,7 @@ async function gracefulShutdown(reason = "shutdown", exitCode = 0) {
   const persisted = await settleWithin([
     activeCredsSaveQueue,
     runtimeIdentityPersistQueue,
+    outboundRetryStore?.flush(),
   ], 3000);
   if (!persisted) log.warn({ reason }, "Gateway persistence flush timed out during shutdown");
   if (activeCredsSaveFailure) {

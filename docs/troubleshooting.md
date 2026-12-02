@@ -47,6 +47,8 @@ npm ci
 4. 查看 `log_level=debug` 下的 Gateway 日志。
 5. 检查网络和代理是否能访问 WhatsApp Web。
 
+旧版外部 Gateway 可能对“刷新二维码”返回 404。请更新外部 Gateway。更新前如需重启连接，请先确认当前没有正在配对的账号，再使用独立的“重启连接”操作。
+
 不要把“没有二维码”直接等同于“必须删除整个 plugin_data”。
 
 Web 扫码成功后的凭证可能仍有 `registered=false`；应结合 `me.id`、当前连接状态与实际重连判断，不能只用这个标记判定未登录。

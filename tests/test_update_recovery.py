@@ -220,6 +220,17 @@ class UpdateRecoveryTests(unittest.IsolatedAsyncioTestCase):
         with self.assertRaisesRegex(PluginUpdateError, 'run task is not active'):
             await self.plugin._verify_adapter_health('external', attempts=1)
 
+    async def test_update_verifies_platform_owner_before_reopening_management_gateway(self):
+        await self.account('shared')
+        self.registered.star_cls = SimpleNamespace()
+        calls = []
+        self.plugin._verify_adapter_health = AsyncMock(side_effect=lambda *_args, **_kwargs: calls.append('platform'))
+        self.plugin._restore_update_page_gateway = AsyncMock(side_effect=lambda *_args, **_kwargs: calls.append('page'))
+        await self.plugin._verify_update_health(
+            self.manager, self.release, expected_version='0.2.46', page_was_ready=True,
+        )
+        self.assertEqual(calls, ['platform', 'page'])
+
     async def test_cancellation_waits_for_real_swap_and_health_before_unlock(self):
         entered, proceed, finished = threading.Event(), threading.Event(), threading.Event()
         def swap(*args):
