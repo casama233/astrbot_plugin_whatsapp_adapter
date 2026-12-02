@@ -2832,14 +2832,11 @@ const server = createServer(async (req, res) => {
       sendJson(res, 200, { ok: true, pnJid: resolved });
       return;
     }
-    if (req.method === "POST" && url.pathname === "/restart") {
+    if (req.method === "POST" && ["/restart", "/qr/refresh"].includes(url.pathname)) {
+      const refreshQr = url.pathname === "/qr/refresh";
       const body = await readJson(req);
       if (body.expectedGeneration !== undefined && (!Number.isInteger(body.expectedGeneration) || body.expectedGeneration < 0)) {
         sendJson(res, 400, { ok: false, error: "expectedGeneration must be a non-negative integer" });
-        return;
-      }
-      if (body.refreshQr !== undefined && typeof body.refreshQr !== "boolean") {
-        sendJson(res, 400, { ok: false, error: "refreshQr must be a boolean" });
         return;
       }
       const requestedGeneration = body.expectedGeneration ?? socketGeneration;
@@ -2849,7 +2846,7 @@ const server = createServer(async (req, res) => {
           return { ok: true, status: connectionStatus, sessionId: currentSessionId };
         }
         const invalidSession = ["session_invalid", "logged_out"].includes(connectionStatus);
-        if (body.refreshQr && (ready || ["pairing", "pairing_restart"].includes(connectionStatus)
+        if (refreshQr && (ready || ["pairing", "pairing_restart"].includes(connectionStatus)
             || (!invalidSession && hasLinkedCredentials(socket?.authState?.creds)))) {
           return { ok: true, status: connectionStatus, sessionId: currentSessionId };
         }

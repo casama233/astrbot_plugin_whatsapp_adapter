@@ -67,9 +67,9 @@ async function startGateway(t, mode) {
 test("expired QR refresh keeps auth and duplicate refreshes reuse the new socket", async (t) => {
   const gateway = await startGateway(t, "qr-expiry");
   const before = await gateway.until((s) => s.status === "qr_expired");
-  const refresh = { expectedGeneration: before.connectionGeneration, refreshQr: true };
+  const refresh = { expectedGeneration: before.connectionGeneration };
   const requests = await Promise.all([
-    gateway.request("/restart", "POST", refresh), gateway.request("/restart", "POST", refresh),
+    gateway.request("/qr/refresh", "POST", refresh), gateway.request("/qr/refresh", "POST", refresh),
   ]);
   assert.ok(requests.every((r) => r.status === 200));
   const after = await gateway.until((s) => s.status === "qr_pending" && s.hasQr);
@@ -95,8 +95,8 @@ test("QR refresh cannot interrupt pairing or a linked account, while explicit re
   ]) {
     const gateway = await startGateway(t, mode);
     const before = await gateway.until((s) => s.connectionGeneration > 0 && s.status === expectedStatus);
-    const refresh = { expectedGeneration: before.connectionGeneration, refreshQr: true };
-    assert.equal((await gateway.request("/restart", "POST", refresh)).status, 200);
+    const refresh = { expectedGeneration: before.connectionGeneration };
+    assert.equal((await gateway.request("/qr/refresh", "POST", refresh)).status, 200);
     const after = (await gateway.request("/status")).body;
     assert.equal(after.connectionGeneration, before.connectionGeneration);
     assert.equal(after.status, expectedStatus);
