@@ -792,6 +792,9 @@ h1 {
 }
 
 .scope-note { color: var(--text-secondary, #b1b9c4); margin: 0 0 1rem; line-height: 1.6; overflow-wrap: anywhere; }
+.account-picker { display: grid; gap: .5rem; width: min(100%, 24rem); margin-bottom: .75rem; }
+.account-picker select { min-height: 44px; }
+.account-picker[hidden], .actions[hidden], .diagnostics-card[hidden] { display: none; }
 .advanced-details { margin-top: 1rem; }
 .advanced-details summary, .diagnostics-card summary { cursor: pointer; font-weight: 600; padding: .4rem 0; }
 .diagnostics-card { margin-top: 1.25rem; }

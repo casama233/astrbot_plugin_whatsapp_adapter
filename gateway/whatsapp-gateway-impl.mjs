@@ -94,6 +94,7 @@ const host = process.env.WA_GATEWAY_HOST || "127.0.0.1";
 const port = Number.parseInt(process.env.WA_GATEWAY_PORT || "18789", 10);
 const dataDir = process.env.WA_DATA_DIR || path.join(process.cwd(), "data", "plugin_data", "astrbot_plugin_whatsapp_adapter");
 const authDir = process.env.WA_AUTH_DIR || path.join(dataDir, "whatsapp-auth");
+const printTerminalQr = process.env.WA_PRINT_TERMINAL_QR !== "0";
 const activeSessionFile = path.join(authDir, ".active-session.json");
 const logLevel = process.env.WA_LOG_LEVEL || "info";
 const gatewayAuthToken = String(process.env.WA_GATEWAY_TOKEN || "").trim();
@@ -2433,7 +2434,7 @@ async function startSocket(opts = {}) {
           broadcast({ type: "qr", qr, qrDataUrl: dataUrl });
         })
         .catch((error) => log.warn({ error }, "failed to render qr data url"));
-      qrcode.generate(qr, { small: true });
+      if (printTerminalQr) qrcode.generate(qr, { small: true });
     }
     if (isNewLogin) {
       latestQr = null;

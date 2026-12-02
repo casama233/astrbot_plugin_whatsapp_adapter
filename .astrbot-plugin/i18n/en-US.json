@@ -106,7 +106,7 @@
         "scan_hint": "On your phone, open WhatsApp → Linked devices and scan the QR code.",
         "refresh": "Refresh QR code",
         "connected_title": "WhatsApp connected",
-        "connected_hint": "No scan is required. Use Log out if you want to switch accounts.",
+        "connected_hint": "No scan is required.",
         "connected_action_hint": "To switch accounts, choose Log out and scan again.",
         "image_alt": "WhatsApp login QR code",
         "waiting_scan": "Waiting for scan",
@@ -267,6 +267,9 @@
         "logout_armed": "Click again to confirm logout"
       },
       "scope": {
+        "account_label": "WhatsApp account",
+        "default_option": "Default Gateway",
+        "secondary_summary": "Viewing {target} at {endpoint}. Use this account's QR code to link it.",
         "waiting": "Checking the Gateway controlled by this page…",
         "default_session": "the default login session",
         "summary": "This page controls {target} at {endpoint}. Pairing, restart, logout and session reset apply to this Gateway.",

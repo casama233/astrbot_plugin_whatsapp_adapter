@@ -42,7 +42,7 @@ from .plugin_updater import (
     transaction_lock_active,
     validate_python_requirements_unchanged,
 )
-from .whatsapp_adapter import BASE_GATEWAY_CONFIG
+from .whatsapp_adapter import BASE_GATEWAY_CONFIG, WhatsAppPlatformAdapter
 from .whatsapp_client import (
     GatewayProcess,
     WhatsAppGatewayClient,
@@ -284,19 +284,46 @@ class WhatsAppAdapterPlugin(Star):
             return f"拒绝建立 WhatsApp 活动：{exc}"
         return "已在当前 WhatsApp 会话建立原生活动。"
 
-    def _management_scope(self) -> dict[str, Any]:
+    def _page_adapter(self, instance_id: str | None) -> WhatsAppPlatformAdapter | None:
+        if instance_id is None:
+            return None
+        if not isinstance(instance_id, str) or not instance_id:
+            raise WhatsAppGatewayError("Invalid WhatsApp instance ID", status_code=400)
+        from .whatsapp_adapter import get_active_whatsapp_adapters
+
+        matches = [
+            adapter for adapter in get_active_whatsapp_adapters()
+            if str(adapter.config.get("id") or "whatsapp") == instance_id
+        ]
+        if len(matches) != 1:
+            raise WhatsAppGatewayError("WhatsApp instance is not available", status_code=404)
+        return matches[0]
+
+    async def _page_gateway_client(self, instance_id: str | None) -> WhatsAppGatewayClient:
+        adapter = self._page_adapter(instance_id)
+        if adapter is not None:
+            return adapter.client
+        await self._ensure_page_gateway()
+        return self.page_client
+
+    def _management_scope(self, adapter: WhatsAppPlatformAdapter | None = None) -> dict[str, Any]:
         from .whatsapp_adapter import get_active_whatsapp_adapters
         accounts = []
-        target = None
-        for adapter in get_active_whatsapp_adapters():
-            endpoint = str(getattr(getattr(adapter, "client", None), "base_url", ""))
-            instance_id = str(adapter.config.get("id") or "whatsapp")
+        default_target = None
+        for active in get_active_whatsapp_adapters():
+            endpoint = active.client.base_url
+            instance_id = str(active.config.get("id") or "whatsapp")
             accounts.append({"instanceId": instance_id, "endpoint": endpoint,
-                             "managed": bool(adapter.config.get("auto_start_gateway", True))})
-            if endpoint.rstrip("/") == self._base_url:
-                target = instance_id
-        return {"endpoint": self._base_url, "basePort": int(self.config['gateway_port']),
-                "targetInstanceId": target, "accounts": sorted(accounts, key=lambda a: a['instanceId'])}
+                             "managed": bool(active.config.get("auto_start_gateway", True))})
+            if endpoint == self._base_url:
+                default_target = instance_id
+        return {
+            "endpoint": adapter.client.base_url if adapter is not None else self._base_url,
+            "basePort": int(self.config["gateway_port"]),
+            "targetInstanceId": str(adapter.config.get("id") or "whatsapp") if adapter is not None else default_target,
+            "defaultInstanceId": default_target,
+            "accounts": sorted(accounts, key=lambda account: account["instanceId"]),
+        }
 
     async def page_diagnostics(self):
         from .whatsapp_adapter import get_active_whatsapp_adapters
@@ -335,7 +362,11 @@ class WhatsAppAdapterPlugin(Star):
 
     async def page_runtime(self):
         try:
-            return json_response(await self._runtime_requirements())
+            adapter = self._page_adapter(request.query.get("instanceId"))
+        except WhatsAppGatewayError as exc:
+            return json_response({"ok": False, "error": str(exc)}, status_code=exc.status_code or 400)
+        try:
+            return json_response(await self._runtime_requirements(adapter))
         except Exception as exc:
             logger.warning("WhatsApp 管理页运行环境检测失败: %s", exc)
             return json_response(
@@ -344,18 +375,27 @@ class WhatsAppAdapterPlugin(Star):
             )
 
     async def page_status(self):
-        runtime: dict[str, Any] = {"ok": False, "ready": False}
         try:
-            runtime = await self._runtime_requirements()
-            await self._ensure_page_gateway()
-            status = await self.page_client.status()
-            status["baseUrl"] = self._base_url
+            adapter = self._page_adapter(request.query.get("instanceId"))
+        except WhatsAppGatewayError as exc:
+            return json_response({"ok": False, "error": str(exc)}, status_code=exc.status_code or 400)
+
+        probe_runtime = request.query.get("runtime") != "0"
+        runtime = {"runtimeRequirements": {"ok": False, "ready": False}} if probe_runtime else {}
+        endpoint = adapter.client.base_url if adapter is not None else self._base_url
+        try:
+            if probe_runtime:
+                runtime["runtimeRequirements"] = await self._runtime_requirements(adapter)
+            client = adapter.client if adapter is not None else await self._page_gateway_client(None)
+            status = await client.status()
+            status["baseUrl"] = endpoint
             status["plugin"] = PLUGIN_NAME
             # Gateway liveness and WhatsApp login readiness are separate signals.
-            status["gatewayHealthy"] = bool(status.get("ok", True))
-            status["configuredAuthDir"] = str(self._auth_dir())
-            status["runtimeRequirements"] = runtime
-            status["scope"] = self._management_scope()
+            status["gatewayHealthy"] = bool(status.get("ok", True)) and status.get("status") not in {"error", "stopping"}
+            status["configuredAuthDir"] = str(adapter._auth_dir() if adapter is not None else self._auth_dir())
+            status["runtimeProfile"] = self._runtime_profile(adapter)
+            status.update(runtime)
+            status["scope"] = self._management_scope(adapter)
             logger.debug("WhatsApp 管理页状态请求: %s", self._safe_status(status))
             return json_response(status)
         except Exception as exc:
@@ -364,28 +404,29 @@ class WhatsAppAdapterPlugin(Star):
                 {
                     "ok": False,
                     "error": str(exc),
-                    "baseUrl": self._base_url,
-                    "runtimeRequirements": runtime,
+                    "baseUrl": endpoint,
+                    **runtime,
                 },
                 status_code=503,
             )
 
     async def page_qr(self):
         try:
-            await self._ensure_page_gateway()
-            qr = await self.page_client.qr()
+            client = await self._page_gateway_client(request.query.get("instanceId"))
+            qr = await client.qr()
             logger.debug(
                 "WhatsApp plugin page QR requested: ready=%s status=%s has_qr=%s",
                 qr.get("ready"),
                 qr.get("status"),
                 bool(qr.get("qr") or qr.get("qrDataUrl")),
             )
-            return json_response(qr)
+            return json_response(qr, headers={"Cache-Control": "no-store"})
         except Exception as exc:
             logger.warning("WhatsApp 管理页 QR 获取失败: %s", exc)
+            status_code = exc.status_code if isinstance(exc, WhatsAppGatewayError) else None
             return json_response(
                 {"ok": False, "error": str(exc), "baseUrl": self._base_url},
-                status_code=503,
+                status_code=status_code if status_code in (400, 404) else 503,
             )
 
     async def page_pair_code(self):
@@ -456,9 +497,9 @@ class WhatsAppAdapterPlugin(Star):
             refresh_qr = payload.get("refreshQr", False)
             if not isinstance(refresh_qr, bool):
                 return json_response({"ok": False, "error": "refreshQr 必须是布尔值。"}, status_code=400)
-            await self._ensure_page_gateway()
+            client = await self._page_gateway_client(payload.get("instanceId"))
             logger.info("WhatsApp Gateway %s请求（来自管理页）", "刷新二维码" if refresh_qr else "重启")
-            return json_response(await self.page_client.restart(
+            return json_response(await client.restart(
                 expected_generation=payload.get("expectedGeneration"), refresh_qr=refresh_qr,
             ))
         except WhatsAppGatewayError as exc:
@@ -1292,15 +1333,20 @@ class WhatsAppAdapterPlugin(Star):
             **state,
         }
 
-    async def _runtime_requirements(self) -> dict[str, Any]:
-        # Recheck the receipt/tree and configured runtime on each refresh. A cached
-        # "ready" result must not hide a completed install or an ABI/input change.
+    def _runtime_profile(self, adapter: WhatsAppPlatformAdapter | None = None) -> dict[str, str]:
+        config = self.config if adapter is None else adapter.config
+        return {
+            "node": str(config.get("node_executable") or "node").strip(),
+            "mode": "managed" if config.get("auto_start_gateway", True) else "external",
+        }
+
+    async def _runtime_requirements(self, adapter: WhatsAppPlatformAdapter | None = None) -> dict[str, Any]:
+        profile = self._runtime_profile(adapter)
         async with self._runtime_lock:
             result = await inspect_gateway_requirements(
-                PLUGIN_DIR, str(self.config.get("node_executable") or "node").strip(),
-                managed=bool(self.config.get("auto_start_gateway", True)),
+                PLUGIN_DIR, profile["node"], managed=profile["mode"] == "managed",
             )
-            result["scope"] = self._management_scope()
+            result["scope"] = self._management_scope(adapter)
             return result
 
     async def _ensure_page_gateway(self) -> None:

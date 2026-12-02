@@ -106,7 +106,7 @@
         "scan_hint": "打开 WhatsApp 手机端，进入「已连接的设备」扫描二维码。",
         "refresh": "刷新二维码",
         "connected_title": "WhatsApp 已连接",
-        "connected_hint": "无需扫码。如需更换账号请点击「登出」。",
+        "connected_hint": "无需扫码。",
         "connected_action_hint": "如需更换账号，请点击「登出并重新扫码」。",
         "image_alt": "WhatsApp 登录二维码",
         "waiting_scan": "等待扫码",
@@ -267,6 +267,9 @@
         "logout_armed": "再次点击确认登出"
       },
       "scope": {
+        "account_label": "WhatsApp 账号",
+        "default_option": "默认 Gateway",
+        "secondary_summary": "正在查看 {endpoint} 的 {target}。请扫描该账号的二维码完成关联。",
         "waiting": "正在确认此页管理的 Gateway…",
         "default_session": "默认登录会话",
         "summary": "此页管理 {target}，地址为 {endpoint}。配对、重启、登出及重置登录均作用于这个 Gateway。",

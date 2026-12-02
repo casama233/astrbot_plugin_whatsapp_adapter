@@ -23,7 +23,9 @@ Never copy another account's auth directory to a new instance.
 
 ## Login UX
 
-The current **WhatsApp Login** Plugin Page addresses the default/base Gateway. Secondary bundled Gateways can emit their QR code in AstrBot/Gateway logs. This is a UI limitation, not shared-session behavior: secondary runtimes still have isolated ports and auth directories.
+Start the WhatsApp platform instance, then select it on the **WhatsApp Login** page and scan its QR code. The default Gateway also provides phone-number pairing and logout. Each account keeps its own port and auth directory.
+
+Managed Gateways show the QR code in the authenticated dashboard by default. A manually launched Gateway also prints the code in the terminal. Set `WA_PRINT_TERMINAL_QR=0` to suppress terminal output.
 
 ## External Gateway mode
 

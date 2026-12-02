@@ -273,11 +273,7 @@ Gateway 日志会显示脱敏后的代理启用状态。
 
 ## 16. secondary 多实例没有二维码
 
-当前插件 WhatsApp 登录 Page 面向默认基准 Gateway。
-
-secondary 内置实例启动后，请查看 AstrBot / Gateway 日志中的终端二维码。
-
-参见 [多实例 / 多账号](multi-instance.md)。
+先启用并启动该平台实例，再打开 WhatsApp 登录管理页选择它。参见[第二个账号的登录步骤](multi-instance.md#如何登录第二个账号)。
 
 ## 17. external Gateway endpoint 已被占用
 
