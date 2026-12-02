@@ -89,6 +89,12 @@ With `apply_ephemeral=true`, outbound messages use the chat's real ephemeral exp
 
 The plugin exposes current-conversation-only tools for polls, contact cards, and native events. The model cannot provide an arbitrary destination JID; Python and Gateway validation keep each operation bound to the current WhatsApp conversation.
 
+## Outbound retry and delivery diagnostics
+
+When Baileys requests a retry, the Gateway can recover a sent payload by chat and message ID from `astrbot-outbound-retry-v1.json` in the current auth session. The cache is capped at 1,000 items and 8 MiB of encoded content. Only records from the last 48 hours are served. Protect the file with its auth directory. A later send rewrites the file without expired records. A cache write failure logs the error type and preserves the successful send result.
+
+Internal `GET /diagnostics/delivery` follows the Gateway's existing access rules. It reports short-lived receipt and presence observations with keyed pseudonyms. Group receipts cover only observed recipients. A typing submission records local socket completion while recipient UI remains unknown.
+
 ## Internal Gateway message routes
 
 Current internal routes include `/send/text`, `/edit/text`, `/send/media`, `/send/location`, `/send/reaction`, `/send/buttons`, `/send/list`, `/send/poll`, `/send/contact`, and `/send/event`.
