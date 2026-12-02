@@ -2832,7 +2832,8 @@ const server = createServer(async (req, res) => {
       sendJson(res, 200, { ok: true, pnJid: resolved });
       return;
     }
-    if (req.method === "POST" && url.pathname === "/restart") {
+    if (req.method === "POST" && ["/restart", "/qr/refresh"].includes(url.pathname)) {
+      const refreshQr = url.pathname === "/qr/refresh";
       const body = await readJson(req);
       if (body.expectedGeneration !== undefined && (!Number.isInteger(body.expectedGeneration) || body.expectedGeneration < 0)) {
         sendJson(res, 400, { ok: false, error: "expectedGeneration must be a non-negative integer" });
@@ -2844,7 +2845,12 @@ const server = createServer(async (req, res) => {
         if (socketGeneration !== requestedGeneration) {
           return { ok: true, status: connectionStatus, sessionId: currentSessionId };
         }
-        if (["session_invalid", "logged_out"].includes(connectionStatus)) {
+        const invalidSession = ["session_invalid", "logged_out"].includes(connectionStatus);
+        if (refreshQr && (ready || ["pairing", "pairing_restart"].includes(connectionStatus)
+            || (!invalidSession && hasLinkedCredentials(socket?.authState?.creds)))) {
+          return { ok: true, status: connectionStatus, sessionId: currentSessionId };
+        }
+        if (invalidSession) {
           return resetSocketSession("manual_restart_invalid_session");
         }
         // QR expiry ends its transport, not the underlying authentication session.

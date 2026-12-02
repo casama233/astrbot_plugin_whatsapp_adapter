@@ -1,8 +1,11 @@
 from __future__ import annotations
 
 import ast
+import asyncio
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, Mock
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -79,6 +82,44 @@ class HotReloadRegressionTests(unittest.TestCase):
         )
         self.assertIn("exc.status_code == 401", source)
         self.assertIn("bind_gateway_client(health_client, self.page_gateway_process)", source)
+
+    def test_management_does_not_replace_an_owned_gateway_when_health_fails(self) -> None:
+        ensure_gateway = next(
+            node
+            for node in ast.walk(self.tree)
+            if isinstance(node, ast.AsyncFunctionDef) and node.name == "_ensure_page_gateway_unlocked"
+        )
+
+        class UnhealthyGateway(Exception):
+            status_code = 503
+
+        process_factory = Mock(side_effect=AssertionError("attempted to launch a second Gateway"))
+        namespace = {
+            "WhatsAppGatewayError": UnhealthyGateway,
+            "GatewayProcess": process_factory,
+            "PLUGIN_DIR": ROOT,
+        }
+        exec(compile(ast.Module(body=[ensure_gateway], type_ignores=[]), str(ROOT / "main.py"), "exec"), namespace)
+        owner = SimpleNamespace()
+        for health_error, observed_owners in [
+            (UnhealthyGateway(), [owner]),
+            (OSError("connection refused"), [None, owner]),
+        ]:
+            with self.subTest(health_error=type(health_error).__name__):
+                page = SimpleNamespace(
+                    _bind_page_client_to_managed_gateway=Mock(side_effect=observed_owners),
+                    page_client=SimpleNamespace(start=AsyncMock(), health=AsyncMock(side_effect=health_error)),
+                    config={
+                        "auto_start_gateway": True, "node_executable": "node", "gateway_host": "127.0.0.1",
+                        "gateway_port": 18789, "log_level": "info",
+                    },
+                    page_gateway_process=None,
+                    _auth_dir=lambda: ROOT,
+                    _data_dir=lambda: ROOT,
+                )
+                asyncio.run(namespace["_ensure_page_gateway_unlocked"](page))
+                process_factory.assert_not_called()
+                page.page_client.health.assert_awaited_once()
 
 
 if __name__ == "__main__":

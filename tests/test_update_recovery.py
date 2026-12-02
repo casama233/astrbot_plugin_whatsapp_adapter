@@ -32,8 +32,9 @@ ROOT = Path(__file__).resolve().parents[1]
 def updater_class(live, active, swap=atomic_swap_plugin):
     tree = ast.parse((ROOT / 'main.py').read_text(encoding='utf-8'))
     original = next(n for n in tree.body if isinstance(n, ast.ClassDef) and n.name == 'WhatsAppAdapterPlugin')
-    names = {'_perform_update', '_commit_update', '_quiesce_update_runtime',
-             '_resume_quiesced_runtime', '_verify_adapter_health', '_verify_update_health',
+    names = {'_perform_update', '_commit_update', '_gateway_was_ready', '_snapshot_connected_adapters',
+             '_quiesce_update_runtime', '_resume_quiesced_runtime', '_restore_update_page_gateway',
+             '_verify_adapter_health', '_verify_update_health',
              '_reload_after_update', '_rollback_update'}
     methods = [n for n in original.body if isinstance(n, ast.AsyncFunctionDef) and n.name in names]
     unit = ast.fix_missing_locations(ast.Module(body=[
@@ -204,7 +205,7 @@ class UpdateRecoveryTests(unittest.IsolatedAsyncioTestCase):
         self.plugin.page_gateway_process = SimpleNamespace(process=SimpleNamespace(returncode=None), stop=AsyncMock())
         await self.perform()
         self.plugin._ensure_page_gateway.assert_awaited_once()
-        self.plugin.page_client.health.assert_awaited_once()
+        self.assertEqual(self.plugin.page_client.health.await_count, 2)
         self.assertTrue(self.states[-1]['runtimeRestored'])
 
     async def test_health_requires_live_native_task_and_external_transport(self):
@@ -218,6 +219,17 @@ class UpdateRecoveryTests(unittest.IsolatedAsyncioTestCase):
         await asyncio.gather(task, return_exceptions=True)
         with self.assertRaisesRegex(PluginUpdateError, 'run task is not active'):
             await self.plugin._verify_adapter_health('external', attempts=1)
+
+    async def test_update_verifies_platform_owner_before_reopening_management_gateway(self):
+        await self.account('shared')
+        self.registered.star_cls = SimpleNamespace()
+        calls = []
+        self.plugin._verify_adapter_health = AsyncMock(side_effect=lambda *_args, **_kwargs: calls.append('platform'))
+        self.plugin._restore_update_page_gateway = AsyncMock(side_effect=lambda *_args, **_kwargs: calls.append('page'))
+        await self.plugin._verify_update_health(
+            self.manager, self.release, expected_version='0.2.46', page_was_ready=True,
+        )
+        self.assertEqual(calls, ['platform', 'page'])
 
     async def test_cancellation_waits_for_real_swap_and_health_before_unlock(self):
         entered, proceed, finished = threading.Event(), threading.Event(), threading.Event()
@@ -339,6 +351,33 @@ class UpdateRecoveryTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue((self.root / 'work' / self.tx).exists())
         self.assertFalse(self.lock.exists())
 
+    async def test_update_rolls_back_when_a_previously_connected_account_cannot_reconnect(self):
+        linked, _ = await self.account('linked')
+        linked.client.health.return_value = {'ok': True, 'ready': True}
+        await self.account('waiting-for-qr', managed=False)
+        self.plugin._reload_after_update = types.MethodType(type(self.plugin)._reload_after_update, self.plugin)
+
+        async def reload(_):
+            old_version = (self.live / 'payload').read_text() == 'old'
+            self.registered.version = '0.2.46' if old_version else self.release.version
+            for config in self.configs:
+                await self.restart(config)
+                self.restored[config['id']].client.health.return_value = {
+                    'ok': True, 'ready': old_version and config['id'] == 'linked',
+                }
+            return True, ''
+
+        async def verify(pid, **kwargs):
+            await type(self.plugin)._verify_adapter_health(self.plugin, pid, attempts=1, **kwargs)
+
+        self.manager.reload.side_effect = reload
+        self.plugin._verify_adapter_health = verify
+        await self.perform()
+        self.assertEqual(self.states[-1]['phase'], 'failed')
+        self.assertTrue(self.states[-1]['rolledBack'])
+        self.assertIn('WhatsApp login did not reconnect', self.states[-1]['error'])
+        self.assertEqual((self.live / 'payload').read_text(), 'old')
+
     async def test_failed_health_stops_new_runtime_before_restoring_files(self):
         self.plugin._reload_after_update = types.MethodType(type(self.plugin)._reload_after_update, self.plugin)
         new_tasks = []
@@ -358,6 +397,49 @@ class UpdateRecoveryTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.states[-1]['phase'], 'failed')
         self.assertTrue(new_tasks[0].done())
         self.assertFalse(self.lock.exists())
+
+    async def test_rollback_replaces_and_reconnects_the_page_owned_gateway(self):
+        initial_process = SimpleNamespace(process=SimpleNamespace(returncode=None), stop=AsyncMock())
+        self.plugin.page_gateway_process = initial_process
+        self.plugin.page_client.health.return_value = {'ok': True, 'ready': True}
+        self.plugin._reload_after_update = types.MethodType(type(self.plugin)._reload_after_update, self.plugin)
+        owners = []
+
+        async def reload(_):
+            old_version = (self.live / 'payload').read_text() == 'old'
+            if old_version:
+                owners[0].page_gateway_process.stop.assert_awaited_once()
+            self.registered.version = '0.2.46' if old_version else self.release.version
+            owner = SimpleNamespace(
+                page_client=SimpleNamespace(
+                    close=AsyncMock(), health=AsyncMock(return_value={'ok': True, 'ready': old_version}),
+                ),
+                page_gateway_process=None,
+            )
+
+            async def start_gateway():
+                owner.page_gateway_process = SimpleNamespace(stop=AsyncMock())
+
+            owner._ensure_page_gateway = AsyncMock(side_effect=start_gateway)
+            owners.append(owner)
+            self.registered.star_cls = owner
+            return True, ''
+
+        async def restore(owner, *, require_ready):
+            await type(self.plugin)._restore_update_page_gateway(
+                self.plugin, owner, require_ready=require_ready, attempts=1,
+            )
+
+        self.manager.reload.side_effect = reload
+        self.plugin._restore_update_page_gateway = restore
+        await self.perform()
+        initial_process.stop.assert_awaited_once()
+        self.assertTrue(self.states[-1]['rolledBack'])
+        self.assertIn('WhatsApp login did not reconnect', self.states[-1]['error'])
+        self.assertEqual((self.live / 'payload').read_text(), 'old')
+        owners[0]._ensure_page_gateway.assert_awaited_once()
+        owners[1]._ensure_page_gateway.assert_awaited_once()
+        owners[1].page_client.health.assert_awaited_once()
 
     async def test_cancel_during_quiescence_defers_until_recovery_finishes(self):
         entered, proceed = asyncio.Event(), asyncio.Event()

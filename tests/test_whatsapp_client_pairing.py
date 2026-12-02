@@ -37,9 +37,26 @@ class WhatsAppClientPairingTests(unittest.IsolatedAsyncioTestCase):
             calls.append((method, path, json_data))
             return {"ok": True}
         client._request = request
-        await client.restart(expected_generation=7)
+        await client.restart(expected_generation=7, refresh_qr=True)
         await client.restart()
-        self.assertEqual(calls, [("POST", "/restart", {"expectedGeneration": 7}), ("POST", "/restart", {})])
+        self.assertEqual(
+            calls, [("POST", "/qr/refresh", {"expectedGeneration": 7}), ("POST", "/restart", {})],
+        )
+
+    async def test_qr_refresh_on_legacy_gateway_does_not_send_restart(self) -> None:
+        client = WhatsAppGatewayClient("http://127.0.0.1:18789")
+        calls = []
+
+        async def request(method, path, json_data=None):
+            calls.append((method, path, json_data))
+            raise WhatsAppGatewayError("not found", status_code=404)
+
+        client._request = request
+        with self.assertRaises(WhatsAppGatewayError) as caught:
+            await client.restart(expected_generation=7, refresh_qr=True)
+
+        self.assertEqual(caught.exception.status_code, 404)
+        self.assertEqual(calls, [("POST", "/qr/refresh", {"expectedGeneration": 7})])
 
     async def test_pair_code_posts_only_the_supplied_phone(self) -> None:
         client = WhatsAppGatewayClient("http://127.0.0.1:18789")

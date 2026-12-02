@@ -30,7 +30,9 @@ export default function makeSocket({ auth, getMessage }) {
     },
   };
   setImmediate(async () => {
-    if (process.env.WA_TEST_LOGIN_FLOW?.startsWith('qr-expiry')) {
+    if (process.env.WA_TEST_LOGIN_FLOW === 'qr-pairing') {
+      ev.emit('connection.update', { isNewLogin: true });
+    } else if (process.env.WA_TEST_LOGIN_FLOW?.startsWith('qr-expiry')) {
       if (process.env.WA_TEST_LOGIN_FLOW === 'qr-expiry-save-error' && instance === 1) {
         await mkdir(path.join(process.env.WA_AUTH_DIR, 'creds.json'));
         ev.emit('creds.update', {});
