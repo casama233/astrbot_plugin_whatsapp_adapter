@@ -18,6 +18,6 @@ HTTP health is not a WhatsApp login or message-delivery test. Forced process ter
 
 ## Continuous evidence
 
-The shared validation workflow runs the ordinary six OS/Node jobs plus real AstrBot 4.24.2 and 4.28.0 integration jobs. Release candidates use the same exact-commit checkout and must pass all jobs before publication. Integration covers native PlatformManager task ownership, quiescence and restart, configuration persistence, Web JSON compatibility and stable group sessions; only Gateway network operations are mocked. It never logs in to WhatsApp or sends a message.
+The [shared validation workflow](../.github/workflows/validate-runtime.yml) runs the OS and Node.js matrix and tests native integration with the minimum and current AstrBot versions. Release candidates use the same exact-commit checkout and must pass all jobs before publication. These tests cover platform-task ownership, quiescence and restart, configuration persistence, Web JSON compatibility and stable group sessions. They use a simulated Gateway.
 
 Framework dependencies come from each checked-out release's declared requirements, so they are not an immutable transitive lock. The job retains the plugin/framework commit IDs, resolved environment and integration log for seven days to make the tested environment explicit. Update the framework matrix when the supported release range changes.
