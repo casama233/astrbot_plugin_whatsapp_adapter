@@ -106,7 +106,7 @@
         "scan_hint": "開啟 WhatsApp 手機端，進入「已連結的裝置」掃描 QR Code。",
         "refresh": "重新整理 QR Code",
         "connected_title": "WhatsApp 已連線",
-        "connected_hint": "無需掃碼。如需更換帳號請點擊「登出」。",
+        "connected_hint": "無需掃碼。",
         "connected_action_hint": "如需更換帳號，請點擊「登出並重新掃碼」。",
         "image_alt": "WhatsApp 登入 QR Code",
         "waiting_scan": "等待掃碼",

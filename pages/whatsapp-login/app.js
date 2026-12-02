@@ -638,12 +638,13 @@ function renderQr(data) {
     const hint = document.createElement("p");
     hint.style.fontSize = "0.85rem";
     hint.style.color = "#1b7a42";
-    hint.textContent = t("qr.connected_hint", "No scan is required. Use Log out if you want to switch accounts.");
+    hint.textContent = t("qr.connected_hint", "No scan is required.");
     placeholder.append(svg, title, hint);
     els.qrWrap.appendChild(placeholder);
     els.qrPhase.textContent = t("status.connected", "Connected");
     els.qrPhase.className = "phase-badge connected";
-    els.qrHint.textContent = t("qr.connected_action_hint", "To switch accounts, choose Log out and scan again.");
+    els.qrHint.textContent = selectedInstanceId ? ""
+      : t("qr.connected_action_hint", "To switch accounts, choose Log out and scan again.");
     return;
   }
 

@@ -106,7 +106,7 @@
         "scan_hint": "On your phone, open WhatsApp → Linked devices and scan the QR code.",
         "refresh": "Refresh QR code",
         "connected_title": "WhatsApp connected",
-        "connected_hint": "No scan is required. Use Log out if you want to switch accounts.",
+        "connected_hint": "No scan is required.",
         "connected_action_hint": "To switch accounts, choose Log out and scan again.",
         "image_alt": "WhatsApp login QR code",
         "waiting_scan": "Waiting for scan",
