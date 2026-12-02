@@ -23,7 +23,8 @@ test('canonical Gateway authenticates, preserves media policy, sends through the
     cwd: root, stdio: ['ignore', 'pipe', 'pipe'],
     env: { ...process.env, WA_GATEWAY_HOST: '127.0.0.1', WA_GATEWAY_PORT: String(port), WA_GATEWAY_TOKEN: token,
       WA_DATA_DIR: directory, WA_AUTH_DIR: path.join(directory, 'whatsapp-auth'), WA_TEMP_DIR: directory,
-      WA_MEDIA_ALLOWED_ROOTS: directory, WA_LOG_LEVEL: 'error', WA_TEST_SEND_LOG: path.join(directory, 'sent.jsonl') },
+      WA_MEDIA_ALLOWED_ROOTS: directory, WA_LOG_LEVEL: 'error', WA_TEST_SEND_LOG: path.join(directory, 'sent.jsonl'),
+      WA_TEST_RETRY_LOG: path.join(directory, 'retried.jsonl') },
   });
   const exited = once(child, 'exit');
   let logs = '';
@@ -45,12 +46,32 @@ test('canonical Gateway authenticates, preserves media policy, sends through the
     assert.equal(health?.ready, true, logs);
     assert.equal(health.configured, false);
     assert.equal((await fetch(base + '/health')).status, 401);
+    assert.equal((await fetch(base + '/diagnostics/delivery')).status, 401);
     assert.equal((await request('/shutdown', { method: 'POST', headers: { Authorization: 'Bearer wrong' } })).status, 401);
     assert.equal((await post('/config', { dmPolicy: 'open', groupPolicy: 'open', markOnline: false })).status, 200);
     assert.equal((await (await request('/health')).json()).configured, true);
     const group = await (await post('/group/info', { groupJid: '123456789-12345@g.us' })).json();
     assert.equal(group.subject, 'Fixture Group');
     assert.equal((await post('/send/text', { to: '15550001@s.whatsapp.net', text: 'fixture' })).status, 200);
+    assert.equal((await post('/presence', { to: '15550001@s.whatsapp.net', state: 'composing' })).status, 200);
+    const diagnosticsResponse = await request('/diagnostics/delivery');
+    assert.equal(diagnosticsResponse.headers.get('cache-control'), 'no-store');
+    const rawDiagnostics = await diagnosticsResponse.text();
+    assert.doesNotMatch(rawDiagnostics, /15550001|fixture/);
+    const beforeReconnect = JSON.parse(rawDiagnostics);
+    const [observed] = beforeReconnect.messages;
+    assert.equal(observed.recipientStatus, 'delivered');
+    assert.equal(beforeReconnect.presence.find((entry) => entry.state === 'composing').recipientTypingUi, 'unknown');
+    assert.equal((await post('/restart', {})).status, 200);
+    for (let i = 0; i < 100; i++) {
+      health = await (await request('/health')).json();
+      if (health.ready) break;
+      await delay(50);
+    }
+    assert.equal(health.ready, true, logs);
+    assert.deepEqual(JSON.parse(await readFile(path.join(directory, 'retried.jsonl'), 'utf8')), {
+      retryText: 'fixture', wrongChat: null,
+    });
     const media = path.join(directory, 'report.txt');
     await writeFile(media, 'synthetic report');
     assert.equal((await post('/send/media', { to: '15550001@s.whatsapp.net', type: 'document', pathOrUrl: media })).status, 200);
