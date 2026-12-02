@@ -105,6 +105,12 @@ Gateway 从 Baileys GroupMetadata 获取 subject、owner、admins 与 participan
 
 工具不暴露任意目标 JID，并在 Python / Gateway 两层确认当前会话与参数。
 
+## 出站重试与送达诊断
+
+Baileys 请求重试时，Gateway 可以从当前认证目录的 `astrbot-outbound-retry-v1.json` 取回相同会话、相同消息 ID 的已发送内容。缓存最多保存 1,000 条和 8 MiB 的编码内容，读取时只使用最近 48 小时的记录。文件随该账号认证目录保护，并在下一次发送写入时清除过期记录。缓存写入失败会记录错误类型，已发送的消息仍按成功处理。
+
+内部 `GET /diagnostics/delivery` 使用 Gateway 原有访问控制。结果只有短期记录、随机密钥保护的代号和确认时间。群组回执只覆盖已观察到的收件人。输入状态只记录本机是否完成提交，接收方是否看到输入提示仍是未知。
+
 ## Gateway 内部消息端点
 
 当前包括 `/send/text`、`/edit/text`、`/send/media`、`/send/location`、`/send/reaction`、`/send/buttons`、`/send/list`、`/send/poll`、`/send/contact`、`/send/event`。
