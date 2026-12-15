@@ -31,8 +31,8 @@ export default function makeSocket({ auth, getMessage }) {
     ev, authState: auth, user: { id: '15550000@s.whatsapp.net' },
     end() {}, sendPresenceUpdate: async () => {}, readMessages: async () => {},
     groupMetadata: async (id) => ({ id, ...groupMetadataReply }),
-    sendMessage: async (to, payload) => {
-      await appendFile(process.env.WA_TEST_SEND_LOG, JSON.stringify({ to, payload }) + '\n');
+    sendMessage: async (to, payload, options) => {
+      await appendFile(process.env.WA_TEST_SEND_LOG, JSON.stringify({ to, payload, options }) + '\n');
       if (process.env.WA_TEST_RETRY_LOG && payload.text) {
         const key = { ...deliveryKey, remoteJid: to };
         setImmediate(() => ev.emit('messages.update', [

@@ -250,6 +250,21 @@ test("event stream clients are capped, media keeps native previews and shutdown 
   assert.ok(sentVideo.payload.video, JSON.stringify(sentVideo.payload));
   assert.equal("jpegThumbnail" in sentVideo.payload, false);
 
+  // Disappearing-message timers follow chats.update, and turning one off removes it.
+  assert.equal((await gateway.post("/config", { applyEphemeral: true })).status, 200);
+  const chat = "15550001@s.whatsapp.net";
+  const sendAfter = async (update, text) => {
+    await gateway.control({ op: "emit", event: "chats.update", payload: [{ id: chat, ...update }] });
+    assert.equal((await gateway.post("/send/text", { to: chat, text })).status, 200);
+    const sends = (await readFile(path.join(gateway.dir, "sent.jsonl"), "utf8")).trim().split("\n").map(JSON.parse);
+    return sends.find((entry) => entry.payload.text === text).options?.ephemeralExpiration;
+  };
+  assert.equal(await sendAfter({ ephemeralExpiration: 86400 }, "timer on"), 86400);
+  assert.equal(await sendAfter({ unreadCount: 1 }, "unrelated update"), 86400);
+  assert.equal(await sendAfter({ ephemeralExpiration: 0 }, "timer off"), undefined);
+  assert.equal(await sendAfter({ ephemeralExpiration: 604800 }, "timer again"), 604800);
+  assert.equal(await sendAfter({ ephemeralExpiration: null }, "timer cleared"), undefined);
+
   // A credential change that Baileys never announced with creds.update.
   await gateway.control({ op: "creds", creds: { fixtureUnsavedMarker: "flushed-on-shutdown" } });
   assert.equal((await gateway.request("/shutdown", { method: "POST" })).status, 202);

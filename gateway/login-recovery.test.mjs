@@ -165,6 +165,10 @@ test("failed auth persistence blocks reload, then retries the same credentials a
   assert.equal((await gateway.request("/restart", "POST")).status, 500);
   const blocked = (await gateway.request("/status")).body;
   assert.equal(blocked.lastErrorCode, "auth_storage_unavailable");
+  // A terminal Gateway error fails health so the adapter stops waiting on it.
+  const health = await gateway.request("/health");
+  assert.equal(health.status, 503);
+  assert.equal(health.body.status, "error");
   await rm(path.join(gateway.dir, "auth/creds.json"), { recursive: true });
   assert.equal((await gateway.request("/restart", "POST")).status, 200);
   const after = await gateway.until((s) => s.status === "qr_pending" && s.hasQr);
