@@ -80,7 +80,7 @@ Python / Node 后端日志是运维诊断接口，不属于单个浏览器用户
 
 `sandbox-confirm.js` 现在只是给旧缓存 Page HTML 保留的无害兼容资产，不再承载确认逻辑。不要恢复旧的 `window.confirm` shim。
 
-`scripts/plugin-page-sandbox-confirm.test.mjs` 会锁住无 modal、无动态 HTML sink、`createTwoStepGate` 与 exact candidate token 提交等契约；i18n 改动必须在这些测试之上叠加，而不是替换它们。
+`scripts/plugin-page-sandbox-confirm.test.mjs` 会锁住 `createTwoStepGate` 的行为，`tests/test_source_guards.py` 会锁住无 modal、无动态 HTML sink 与 exact candidate token 提交等契约；i18n 改动必须在这些测试之上叠加，而不是替换它们。
 
 ## 测试
 

@@ -130,14 +130,6 @@ class PluginI18nCoverageTest(unittest.TestCase):
         self.assertIn("bridge.getLocale", source)
         self.assertIn("bridge.onContext", source)
 
-    def test_updater_v2_contract_survives_localization(self) -> None:
-        source = (PAGE_DIR / "app.js").read_text(encoding="utf-8")
-        self.assertIn('createTwoStepGate', source)
-        self.assertIn('release.candidateToken', source)
-        self.assertIn('candidateToken,', source)
-        self.assertIn('expectedVersion: latest', source)
-        self.assertNotIn('window.confirm', source)
-        self.assertNotIn('.innerHTML', source)
 
 
 if __name__ == "__main__":
