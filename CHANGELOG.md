@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.2.54] - 2026-12-15
+
+- Report a logged-out account, an invalid session or an expired login QR as a platform error instead of running, so AstrBot's platform list, bots/stats and external monitors see it. The status returns to running and the error clears once the account is back online.
+- Apply Gateway status events immediately, including when the periodic health check is disabled.
+- Record each login wait, fault or Gateway outage once instead of appending an error on every health check.
+- Let the Gateway finish its own reconnect backoff after a transient disconnect; restart it only on faults, when it is unreachable, or when recovery stalls for more than 7 minutes.
+
 ## [0.2.53] - 2026-12-02
 
 - Update ws to 8.23.1 to address CVE-2026-140009.
