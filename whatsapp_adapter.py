@@ -967,7 +967,6 @@ class WhatsAppPlatformAdapter(Platform):
             self._stopped = asyncio.Event()
             self._reconnect_event = asyncio.Event()
             self._health_task: asyncio.Task | None = None
-            self._session_status = SessionStatus()
             self._restarting = False
             self._last_gateway_status_log: tuple[Any, Any, Any] | None = None
             self._quiet_next_gateway_connect = False
@@ -1211,6 +1210,8 @@ class WhatsAppPlatformAdapter(Platform):
                 self._stopped.clear()
                 self._reconnect_event.clear()
             await self._claim_runtime_owner()
+            # Per run, not __init__: a hot class swap keeps the instance alive.
+            self._session_status = SessionStatus()
             logger.info("正在启动 WhatsApp 适配器事件循环: gateway=%s", self._base_url)
             try:
                 while not self._stopped.is_set():
