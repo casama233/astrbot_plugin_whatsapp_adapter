@@ -2757,12 +2757,16 @@ class WhatsAppPlatformAdapter(Platform):
             if self._stopped.is_set():
                 return
             try:
-                if self._apply_session_status(await self.client.status()) in {FAULT, STALLED}:
+                state = self._apply_session_status(await self.client.status())
+                if state in {FAULT, STALLED}:
+                    # A stalled account session sits behind a healthy process.
+                    self._force_gateway_restart = state == STALLED
                     await self._safe_restart_gateway()
             except asyncio.CancelledError:
                 raise
             except Exception as exc:
-                self._record_gateway_error(f"WhatsApp Gateway health check failed: {exc}", exc_info=exc)
+                if message := self._session_status.unreachable(exc):
+                    self._record_gateway_error(message, exc_info=exc)
                 await self._safe_restart_gateway()
 
     async def _safe_restart_gateway(self) -> None:
@@ -2770,7 +2774,7 @@ class WhatsAppPlatformAdapter(Platform):
             return
         self._restarting = True
         try:
-            self._session_status.reset()
+            self._session_status.restarted()
             await self._ensure_gateway_running()
         except Exception as restart_exc:
             self._record_gateway_error(f"WhatsApp Gateway health restart failed: {restart_exc}", exc_info=restart_exc)

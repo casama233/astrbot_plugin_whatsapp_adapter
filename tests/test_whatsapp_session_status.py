@@ -2,6 +2,8 @@ from __future__ import annotations
 
 import asyncio
 from enum import Enum
+from pathlib import Path
+import re
 import unittest
 from unittest.mock import patch
 
@@ -34,12 +36,12 @@ class ClassifyTests(unittest.TestCase):
         self.assertEqual(classify({"type": "status", "status": "connected", "selfJid": "1@s.whatsapp.net"}), ONLINE)
 
     def test_reachable_gateway_without_linked_account_is_not_online(self) -> None:
-        for name in ("logged_out", "session_invalid", "qr_pending", "qr_expired", "pairing"):
+        for name in ("logged_out", "session_invalid", "qr_pending", "qr_expired", "pair_code_pending"):
             with self.subTest(name=name):
                 self.assertEqual(classify({"ok": True, "ready": False, "status": name}), NEEDS_LOGIN)
 
     def test_gateway_managed_recovery_states(self) -> None:
-        for name in ("starting", "connecting", "disconnected", "resetting", "pairing_restart"):
+        for name in ("starting", "connecting", "disconnected", "resetting", "pairing", "pairing_restart"):
             with self.subTest(name=name):
                 self.assertEqual(classify({"ok": True, "ready": False, "status": name}), RECOVERING)
         self.assertEqual(classify({"ok": True, "ready": False, "status": "connected"}), RECOVERING)
@@ -49,9 +51,20 @@ class ClassifyTests(unittest.TestCase):
         self.assertEqual(classify({"ok": True, "status": "something_new"}), FAULT)
         self.assertEqual(classify({}), FAULT)
 
-    def test_labels_cover_every_gateway_state(self) -> None:
-        for name in ("connected", "logged_out", "session_invalid", "qr_expired", "disconnected", "error"):
-            self.assertNotEqual(session_label(name), name)
+    def test_every_state_the_gateway_sets_is_understood(self) -> None:
+        source = (Path(__file__).resolve().parents[1] / "gateway" / "whatsapp-gateway-impl.mjs").read_text(encoding="utf-8")
+        states = set(re.findall(r'connectionStatus = "([a-z_]+)"', source))
+        states |= set(re.findall(r'\? "([a-z_]+)" : "([a-z_]+)"', source)[0])
+        self.assertIn("pair_code_pending", states)
+        for name in states - {"error", "stopping"}:
+            with self.subTest(name=name):
+                self.assertNotEqual(classify({"status": name, "ready": False}), FAULT)
+                self.assertNotEqual(session_label(name), name)
+
+    def test_labels(self) -> None:
+        self.assertEqual(session_label("qr_expired"), "登录二维码已过期")
+        self.assertEqual(session_label("session_invalid"), "登录已失效")
+        self.assertEqual(session_label("disconnected"), "已断开，自动重连中")
         self.assertEqual(session_label("future_state"), "future_state")
 
 
@@ -66,8 +79,12 @@ class SessionStatusTests(unittest.TestCase):
         self.assertIn("扫码", message)
         for _ in range(5):
             self.assertEqual(self.tracker.assess({"ready": False, "status": "qr_expired"}), (NEEDS_LOGIN, None))
-        state, message = self.tracker.assess({"ready": False, "status": "logged_out"})
-        self.assertIsNotNone(message)
+
+    def test_qr_refreshes_and_expiry_are_one_login_wait(self) -> None:
+        self.assertIsNotNone(self.tracker.assess({"status": "logged_out"})[1])
+        for name in ("qr_pending", "qr_expired", "qr_pending", "pair_code_pending"):
+            self.assertEqual(self.tracker.assess({"status": name}), (NEEDS_LOGIN, None))
+        self.assertIsNotNone(self.tracker.assess({"ok": False, "status": "error"})[1])
 
     def test_recovery_inside_the_limit_is_quiet(self) -> None:
         self.assertEqual(self.tracker.assess({"status": "disconnected"}), (RECOVERING, None))
@@ -84,12 +101,25 @@ class SessionStatusTests(unittest.TestCase):
         self.clock.now += 60
         self.assertEqual(self.tracker.assess({"status": "starting"}), (STALLED, None))
 
-    def test_reset_starts_a_new_episode_after_restart(self) -> None:
+    def test_restart_opens_a_new_window_without_repeating_the_error(self) -> None:
         self.tracker.assess({"status": "disconnected"})
         self.clock.now += RECOVERY_LIMIT_SECONDS
-        self.assertEqual(self.tracker.assess({"status": "disconnected"})[0], STALLED)
-        self.tracker.reset()
+        self.assertIsNotNone(self.tracker.assess({"status": "disconnected"})[1])
+        self.tracker.restarted()
         self.assertEqual(self.tracker.assess({"status": "starting"}), (RECOVERING, None))
+        self.clock.now += RECOVERY_LIMIT_SECONDS
+        self.assertEqual(self.tracker.assess({"status": "disconnected"}), (STALLED, None))
+
+    def test_persistent_fault_is_reported_once_across_restarts(self) -> None:
+        self.assertIsNotNone(self.tracker.assess({"ok": False, "status": "error"})[1])
+        self.tracker.restarted()
+        self.assertEqual(self.tracker.assess({"ok": False, "status": "error"}), (FAULT, None))
+
+    def test_unreachable_gateway_is_reported_once_per_outage(self) -> None:
+        self.assertIsNotNone(self.tracker.unreachable(ConnectionError("refused")))
+        self.assertIsNone(self.tracker.unreachable(ConnectionError("refused")))
+        self.tracker.assess({"status": "connected"})
+        self.assertIsNotNone(self.tracker.unreachable(ConnectionError("refused")))
 
     def test_login_wait_does_not_count_as_stalled_recovery(self) -> None:
         self.tracker.assess({"status": "starting"})
@@ -103,9 +133,11 @@ class SessionStatusTests(unittest.TestCase):
         self.assertIsNotNone(self.tracker.assess({"status": "session_invalid"})[1])
 
     def test_fault_message_includes_gateway_error(self) -> None:
-        state, message = self.tracker.assess({"ok": False, "status": "error", "lastError": "boom"})
+        state, message = self.tracker.assess({"ok": False, "status": "error", "lastError": "boom\x1b[2J 85291234567@s.whatsapp.net"})
         self.assertEqual(state, FAULT)
         self.assertIn("boom", message)
+        self.assertNotIn("\x1b", message)
+        self.assertNotIn("85291234567", message)
 
 
 class _PlatformStatus(Enum):
@@ -151,6 +183,8 @@ class AdapterPlatformStatusTests(unittest.TestCase):
                 self._errors: list[str] = []
                 self._session_status = SessionStatus()
                 self._stopped = asyncio.Event()
+                self._force_gateway_restart = False
+                self.forced = []
                 self.restarts = 0
                 self.client = _FakeClient(self, replies)
 
@@ -165,7 +199,8 @@ class AdapterPlatformStatusTests(unittest.TestCase):
 
             async def _safe_restart_gateway(self) -> None:
                 self.restarts += 1
-                self._session_status.reset()
+                self.forced.append(self._force_gateway_restart)
+                self._session_status.restarted()
 
         adapter = Adapter()
         with patch.object(module, "PlatformStatus", _PlatformStatus):
@@ -198,8 +233,27 @@ class AdapterPlatformStatusTests(unittest.TestCase):
         self.assertEqual(adapter._status, _PlatformStatus.ERROR)
 
     def test_unreachable_gateway_still_restarts(self) -> None:
-        adapter = self._adapter([ConnectionError("refused")])
-        self.assertEqual(adapter.restarts, 1)
+        adapter = self._adapter([ConnectionError("refused")] * 4)
+        self.assertEqual(adapter.restarts, 4)
+        self.assertEqual(adapter._status, _PlatformStatus.ERROR)
+        self.assertEqual(len(adapter._errors), 1)
+
+    def test_stalled_session_forces_a_process_restart(self) -> None:
+        clock = _Clock()
+        adapter_cls = self.adapter_cls
+
+        class _Advancing(_FakeClient):
+            async def status(self):
+                clock.now += RECOVERY_LIMIT_SECONDS / 2
+                return await super().status()
+
+        adapter = self._adapter([{"ok": True, "ready": False, "status": "connected"}])  # reuse the harness
+        adapter._stopped.clear()
+        adapter._session_status = SessionStatus(clock)
+        adapter.client = _Advancing(adapter, [{"ok": True, "ready": False, "status": "disconnected"}] * 4)
+        with patch.object(self.module, "PlatformStatus", _PlatformStatus):
+            asyncio.run(adapter_cls._health_monitor_loop(adapter, 0.001))
+        self.assertEqual(adapter.forced, [True])
         self.assertEqual(adapter._status, _PlatformStatus.ERROR)
 
 
