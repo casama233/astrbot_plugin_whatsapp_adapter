@@ -180,7 +180,7 @@ test("inbound events wait for policy, carry group metadata and refresh it after 
 
   // ... but a participant change invalidates the cached permission snapshot.
   await gateway.control({ op: "emit", event: "group-participants.update", payload: {
-    id: GROUP, action: "promote", participants: ["15550002@s.whatsapp.net"],
+    id: GROUP, action: "promote", participants: [{ id: "15550002@s.whatsapp.net" }],
   } });
   await gateway.control({ op: "emit", event: "messages.upsert", payload: groupMessage("M3", "promoted") });
   const third = await message("M3");
@@ -188,6 +188,34 @@ test("inbound events wait for policy, carry group metadata and refresh it after 
   assert.equal(third.senderRole, "admin");
   assert.deepEqual(third.groupAdmins.sort(), ["15550001", "15550002"]);
   assert.equal(events.some((e) => e.messageId === "BEFORE-POLICY"), false);
+
+  // A partial update renames the group but cannot replace the cached
+  // permission snapshot; member tags stay with the sender until they leave.
+  await gateway.control({ op: "emit", event: "groups.update", payload: [{
+    id: GROUP, subject: "Live Rename", participants: [{ id: "15550009@s.whatsapp.net", admin: "superadmin" }],
+  }] });
+  await gateway.control({ op: "emit", event: "group.member-tag.update", payload: {
+    groupId: GROUP, label: "VIP", participant: "15550002@s.whatsapp.net", messageTimestamp: Math.floor(Date.now() / 1000),
+  } });
+  await gateway.control({ op: "emit", event: "messages.upsert", payload: groupMessage("M4", "tagged") });
+  const fourth = await message("M4");
+  assert.equal(fourth.groupName, "Live Rename");
+  assert.deepEqual(fourth.groupAdmins.sort(), ["15550001", "15550002"]);
+  assert.equal(fourth.senderMemberTag, "VIP");
+
+  // Outbound numeric mentions are rendered with the participant's display name.
+  assert.equal((await gateway.post("/send/text", {
+    to: GROUP, text: "@15550002 hi", mentions: ["15550002@s.whatsapp.net"],
+  })).status, 200);
+  const sends = (await readFile(path.join(gateway.dir, "sent.jsonl"), "utf8")).trim().split("\n").map(JSON.parse);
+  assert.equal(sends.at(-1).payload.text, "@Fixture Sender hi");
+  assert.deepEqual(sends.at(-1).payload.mentions, ["15550002@s.whatsapp.net"]);
+
+  await gateway.control({ op: "emit", event: "group-participants.update", payload: {
+    id: GROUP, action: "remove", participants: [{ id: "15550002@s.whatsapp.net" }],
+  } });
+  await gateway.control({ op: "emit", event: "messages.upsert", payload: groupMessage("M5", "back again") });
+  assert.equal((await message("M5")).senderMemberTag, "");
 });
 
 test("rejected direct messages reach SSE clients without sender or text", { timeout: 20000 }, async (t) => {
