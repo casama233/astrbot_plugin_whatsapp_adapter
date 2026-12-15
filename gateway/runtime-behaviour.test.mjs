@@ -211,6 +211,27 @@ test("inbound events wait for policy, carry group metadata and refresh it after 
   assert.equal(sends.at(-1).payload.text, "@Fixture Sender hi");
   assert.deepEqual(sends.at(-1).payload.mentions, ["15550002@s.whatsapp.net"]);
 
+  // Group info reports the owner separately from admins, with names and tags.
+  await gateway.control({ op: "group", metadata: {
+    subject: "Info Group", owner: "15550003@s.whatsapp.net",
+    participants: [
+      { id: "15550001@s.whatsapp.net", admin: "superadmin" },
+      { id: "15550002@s.whatsapp.net", admin: "admin" },
+      { id: "15550003@s.whatsapp.net", admin: "admin" },
+      { id: "15550004@s.whatsapp.net", admin: null },
+    ],
+  } });
+  const info = await (await gateway.post("/group/info", { groupJid: GROUP })).json();
+  assert.equal(info.subject, "Info Group");
+  assert.equal(info.owner, "15550003");
+  assert.deepEqual(info.admins, ["15550002"]);
+  assert.deepEqual(info.adminIdentities.map((identity) => identity.pnJid || identity.jid), ["15550002@s.whatsapp.net"]);
+  const member = (id) => info.participants.find((participant) => participant.userId === id);
+  assert.deepEqual([member("15550001").role, member("15550002").role, member("15550004").role], ["owner", "admin", "member"]);
+  assert.equal(member("15550002").name, "Fixture Sender");
+  assert.equal(member("15550002").memberTag, "VIP");
+  assert.equal(member("15550004").memberTag, "");
+
   await gateway.control({ op: "emit", event: "group-participants.update", payload: {
     id: GROUP, action: "remove", participants: [{ id: "15550002@s.whatsapp.net" }],
   } });
