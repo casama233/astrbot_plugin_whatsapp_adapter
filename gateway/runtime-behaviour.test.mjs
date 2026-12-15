@@ -2,7 +2,7 @@
 // fake (tests/gateway-fixtures/baileys.mjs); the test drives it over IPC.
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
-import { mkdtemp, readFile, readdir, rm } from "node:fs/promises";
+import { mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
@@ -22,7 +22,7 @@ async function startGateway(t, env = {}) {
     cwd: root,
     env: { ...process.env, WA_GATEWAY_HOST: "127.0.0.1", WA_GATEWAY_PORT: "0", WA_GATEWAY_TOKEN: token,
       WA_DATA_DIR: dir, WA_AUTH_DIR: path.join(dir, "auth"), WA_TEMP_DIR: dir, WA_MEDIA_ALLOWED_ROOTS: dir,
-      WA_LOG_LEVEL: "info", WA_TEST_CONTROL: "ipc", ...env },
+      WA_LOG_LEVEL: "info", WA_TEST_CONTROL: "ipc", WA_TEST_SEND_LOG: path.join(dir, "sent.jsonl"), ...env },
     stdio: ["ignore", "pipe", "pipe", "ipc"],
   });
   let output = "";
@@ -203,13 +203,24 @@ test("rejected direct messages reach SSE clients without sender or text", { time
   assert.doesNotMatch(JSON.stringify(events), /15559876543|secret body|Stranger/);
 });
 
-test("event stream clients are capped and shutdown flushes unsaved credentials", { timeout: 20000 }, async (t) => {
+test("event stream clients are capped, media keeps native previews and shutdown flushes unsaved credentials", { timeout: 20000 }, async (t) => {
   const gateway = await startGateway(t, { WA_MAX_SSE_CLIENTS: "1" });
   const first = await gateway.openEvents();
   assert.equal(first.response.status, 200);
   const second = await gateway.openEvents();
   assert.equal(second.response.status, 503);
   assert.match((await second.response.json()).error, /too many event stream clients/);
+
+  // Media payloads leave jpegThumbnail unset so Baileys builds the native preview.
+  assert.equal((await gateway.post("/config", { dmPolicy: "open", groupPolicy: "disabled", markOnline: false })).status, 200);
+  const clip = path.join(gateway.dir, "clip.mp4");
+  await writeFile(clip, Buffer.alloc(64));
+  const sentMedia = await gateway.post("/send/media", { to: "15550001@s.whatsapp.net", type: "video", pathOrUrl: clip, caption: "clip" });
+  assert.equal(sentMedia.status, 200, await sentMedia.text());
+  const [sentVideo] = (await readFile(path.join(gateway.dir, "sent.jsonl"), "utf8")).trim().split("\n").map(JSON.parse);
+  assert.equal(sentVideo.payload.caption, "clip");
+  assert.ok(sentVideo.payload.video, JSON.stringify(sentVideo.payload));
+  assert.equal("jpegThumbnail" in sentVideo.payload, false);
 
   // A credential change that Baileys never announced with creds.update.
   await gateway.control({ op: "creds", creds: { fixtureUnsavedMarker: "flushed-on-shutdown" } });

@@ -427,9 +427,12 @@ class AdapterStatusWiringTests(unittest.TestCase):
     def test_connecting_to_a_linked_account_reports_running(self) -> None:
         inst = self._adapter()
         inst.client = _FakeGatewayClient(inst, {"ok": True, "ready": True, "status": "connected"})
-        self._run(inst)
+        # Plugins registered after adapter creation are picked up on every connect.
+        with patch.object(self.module, "collect_registered_commands", return_value=["late-command"]):
+            self._run(inst)
         self.assertEqual(inst._status, _PlatformStatus.RUNNING)
         self.assertEqual(inst._errors, [])
+        self.assertEqual(inst._registered_commands, ["late-command"])
 
     def test_status_events_update_the_platform_status(self) -> None:
         trace = []

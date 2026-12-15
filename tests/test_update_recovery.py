@@ -195,6 +195,23 @@ class UpdateRecoveryTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(self.states[-1]['runtimeRestored'])
         self.assertIn('restart refused', self.states[-1]['recoveryError'])
 
+    async def test_changed_python_requirements_abort_before_anything_is_installed(self):
+        checked = []
+
+        def reject(live, staged):
+            checked.append((live, staged.is_dir()))
+            raise PluginUpdateError('requirements.txt changed')
+
+        self.plugin._perform_update.__func__.__globals__['validate_python_requirements_unchanged'] = reject
+        _, old_task = await self.account('primary')
+        await self.perform()
+        self.assertEqual(checked, [(self.live, True)])
+        self.plugin._prepare_staged_plugin.assert_not_awaited()
+        self.assertFalse(old_task.done())
+        self.assertEqual((self.live / 'payload').read_text(), 'old')
+        self.assertIn('requirements.txt changed', str(self.states[-1]))
+        self.assertFalse(self.lock.exists())
+
     async def test_disabled_or_removed_accounts_are_not_resurrected(self):
         self.configs.extend([{'id': 'disabled', 'type': 'whatsapp', 'enable': False}])
         await self.plugin._resume_quiesced_runtime(['removed', 'disabled'])
