@@ -146,6 +146,35 @@ class WhatsAppConfigPolicyTests(unittest.TestCase):
         self.assertEqual(effective["gateway_port"], 19999)
         self.assertNotIn("gateway_port", migrated)
 
+    def test_legacy_pre_ack_public_strings_map_to_modes(self) -> None:
+        cases = {
+            "true": "mentions", " Yes ": "mentions", "ON": "mentions", "1": "mentions",
+            "false": "never", "0": "never", "no": "never", " Off": "never", "NONE": "never",
+            "always": "always", " NEVER ": "never", "mentions": "mentions",
+            "sometimes": "mentions", "": "mentions", None: "mentions", 0: "mentions",
+        }
+        for value, expected in cases.items():
+            with self.subTest(value=value):
+                self.assertEqual(normalize_pre_ack_public(value), expected)
+
+    def test_legacy_gateway_adoption_prefers_the_enabled_instance(self) -> None:
+        plugin = {"gateway_port": 18789, "log_level": "info"}
+        disabled = {"type": "whatsapp", "enable": False, "gateway_port": 17000, "log_level": "trace"}
+        enabled = {"type": "whatsapp", "enable": True, "gateway_port": 18000, "log_level": " DEBUG "}
+        other = {"type": "telegram", "enable": True, "gateway_port": 16000}
+        effective, migrated = adopt_legacy_gateway_defaults(plugin, [other, disabled, enabled])
+        self.assertEqual(migrated, {"gateway_port": 18000, "log_level": "debug"})
+        self.assertEqual(effective["log_level"], "debug")
+
+        # Only the first WhatsApp instance is adopted, even if it changes nothing.
+        effective, migrated = adopt_legacy_gateway_defaults(plugin, [
+            {"type": "whatsapp", "enable": True, "log_level": "INFO"},
+            {"type": "whatsapp", "enable": True, "gateway_port": 18000},
+        ])
+        self.assertEqual(migrated, {})
+        self.assertEqual(effective, plugin)
+        self.assertEqual(adopt_legacy_gateway_defaults(plugin, [other, "not a mapping"]), (plugin, {}))
+
     def test_legacy_behavior_only_preserves_explicit_changes(self) -> None:
         config = dict(LEGACY_BEHAVIOR_DEFAULTS)
         config["send_read_receipts"] = False

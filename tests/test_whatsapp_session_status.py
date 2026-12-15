@@ -51,6 +51,29 @@ class ClassifyTests(unittest.TestCase):
         self.assertEqual(classify({"ok": True, "status": "something_new"}), FAULT)
         self.assertEqual(classify({}), FAULT)
 
+    def test_failed_health_is_a_fault_whatever_the_account_state(self) -> None:
+        for name in ("connected", "qr_pending", "disconnected", ""):
+            with self.subTest(name=name):
+                self.assertEqual(classify({"ok": False, "ready": True, "status": name}), FAULT)
+
+    def test_messages_name_the_account_state(self) -> None:
+        clock = _Clock()
+        cases = [
+            ({"status": "logged_out"}, "WhatsApp 账号未登录（已登出），请在插件管理页扫码或输入配对码重新登录"),
+            ({"status": "stopping", "lastError": "bye"}, "WhatsApp Gateway 异常（Gateway 正在停止）: bye"),
+            ({"status": "mystery"}, "WhatsApp Gateway 异常（mystery）"),
+        ]
+        for status, expected in cases:
+            with self.subTest(status=status):
+                self.assertEqual(SessionStatus(clock).assess(status)[1], expected)
+        tracker = SessionStatus(clock)
+        tracker.assess({"status": "connecting"})
+        clock.now += RECOVERY_LIMIT_SECONDS
+        self.assertEqual(
+            tracker.assess({"status": "pairing_restart"}),
+            (STALLED, "WhatsApp 连接已 420 秒未恢复（配对完成，正在重启连接），将重启 Gateway"),
+        )
+
     def test_every_state_the_gateway_sets_is_understood(self) -> None:
         source = (Path(__file__).resolve().parents[1] / "gateway" / "whatsapp-gateway-impl.mjs").read_text(encoding="utf-8")
         states = set(re.findall(r'connectionStatus = "([a-z_]+)"', source))
