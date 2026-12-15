@@ -5,7 +5,7 @@ from enum import Enum
 from pathlib import Path
 import re
 import unittest
-from unittest.mock import patch
+from unittest.mock import AsyncMock, Mock, patch
 
 from test_whatsapp_adapter_compat import _adapter_module
 
@@ -206,6 +206,57 @@ class AdapterPlatformStatusTests(unittest.TestCase):
         with patch.object(module, "PlatformStatus", _PlatformStatus):
             asyncio.run(adapter._health_monitor_loop(0.001))
         return adapter
+
+    def test_hot_swapped_instance_reports_status(self) -> None:
+        """main.py hot reload swaps __class__ on a live instance without __init__."""
+        inst = object.__new__(self.adapter_cls)
+        inst._stopped = asyncio.Event()
+        inst._reconnect_event = asyncio.Event()
+        inst._status = _PlatformStatus.RUNNING
+        inst._errors = []
+        inst.record_error = lambda message, tb=None: (inst._errors.append(message), setattr(inst, "_status", _PlatformStatus.ERROR))
+        inst.clear_errors = inst._errors.clear
+        inst._claim_runtime_owner = AsyncMock()
+        inst._shutdown_gateway_transport = AsyncMock()
+        inst._release_runtime_owner = Mock()
+        inst._ensure_gateway_running = AsyncMock()
+
+        async def connect() -> None:
+            inst._stopped.set()
+            inst._apply_session_status({"ok": True, "ready": False, "status": "qr_expired"})
+
+        inst._connect_gateway = connect
+        with (
+            patch.object(self.module, "PlatformStatus", _PlatformStatus),
+            patch.object(self.module, "_release_gateway_endpoint"),
+            patch.object(self.adapter_cls, "_base_url", "http://127.0.0.1:1"),
+        ):
+            asyncio.run(inst.run())
+        self.assertEqual(inst._status, _PlatformStatus.ERROR)
+        self.assertEqual(len(inst._errors), 1)
+        self.assertIn("未登录", inst._errors[0])
+
+    def test_restarted_run_keeps_the_reported_episode(self) -> None:
+        inst = object.__new__(self.adapter_cls)
+        tracker = self.module.SessionStatus()  # same module as the running adapter
+        tracker.assess({"status": "qr_expired"})
+        inst._session_status = tracker
+        inst._stopped = asyncio.Event()
+        inst._reconnect_event = asyncio.Event()
+        inst._claim_runtime_owner = AsyncMock()
+        inst._shutdown_gateway_transport = AsyncMock()
+        inst._release_runtime_owner = Mock()
+
+        async def connect() -> None:
+            inst._stopped.set()
+
+        inst._connect_gateway = connect
+        with (
+            patch.object(self.module, "_release_gateway_endpoint"),
+            patch.object(self.adapter_cls, "_base_url", "http://127.0.0.1:1"),
+        ):
+            asyncio.run(inst.run())
+        self.assertIs(inst._session_status, tracker)
 
     def test_logged_out_account_is_an_error_not_running(self) -> None:
         adapter = self._adapter([{"ok": True, "ready": False, "status": "qr_expired"}] * 20)
