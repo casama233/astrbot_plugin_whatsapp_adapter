@@ -1,5 +1,9 @@
 # Changelog
 
+## [0.2.55] - 2026-12-15
+
+- Fix v0.2.54 after an in-place plugin update or reload: the live adapter is reused without re-running its constructor, so it lacked the new status tracker and kept reconnecting with an error every few seconds. The tracker is now created when each run starts and kept across restarted runs.
+
 ## [0.2.54] - 2026-12-15
 
 - Report a logged-out account, an invalid session or an expired login QR as a platform error instead of running, so AstrBot's platform list, bots/stats and external monitors see it. The status returns to running and the error clears once the account is back online.
