@@ -43,6 +43,7 @@ from .whatsapp_components import (
     WhatsAppPoll,
 )
 from .whatsapp_event import WhatsAppMessageEvent
+from .whatsapp_session_status import FAULT, ONLINE, STALLED, SessionStatus, session_label
 from .whatsapp_config_migration import MIGRATION_KEY, platform_migration
 from .whatsapp_config_policy import (
     runtime_config_sources,
@@ -966,7 +967,7 @@ class WhatsAppPlatformAdapter(Platform):
             self._stopped = asyncio.Event()
             self._reconnect_event = asyncio.Event()
             self._health_task: asyncio.Task | None = None
-            self._gateway_healthy = False
+            self._session_status = SessionStatus()
             self._restarting = False
             self._last_gateway_status_log: tuple[Any, Any, Any] | None = None
             self._quiet_next_gateway_connect = False
@@ -1245,6 +1246,8 @@ class WhatsAppPlatformAdapter(Platform):
                                         )
                                     elif event.get("type") in {"qr", "status"}:
                                         self._log_gateway_event(event)
+                                        if event.get("type") == "status":
+                                            self._apply_session_status(event)
                                     else:
                                         logger.warning(
                                             "WhatsApp Gateway 未识别事件: 类型=%s keys=%s",
@@ -1266,7 +1269,6 @@ class WhatsAppPlatformAdapter(Platform):
                             self._record_gateway_error(f"WhatsApp Gateway 事件流中断: {exc}", exc_info=exc)
                         try:
                             await self._ensure_gateway_running()
-                            self._mark_running()
                         except Exception as restart_exc:
                             self._record_gateway_error(f"WhatsApp Gateway restart failed: {restart_exc}", exc_info=restart_exc)
                         await asyncio.sleep(3)
@@ -2604,7 +2606,6 @@ class WhatsAppPlatformAdapter(Platform):
                 await self._wait_for_gateway()
                 await self.client.configure(self._gateway_config())
                 logger.info("WhatsApp Gateway: 已重新配置（重启后）")
-                self._mark_running()
             except Exception:
                 self._recover_bind_race()
                 raise
@@ -2652,10 +2653,10 @@ class WhatsAppPlatformAdapter(Platform):
                         status.get("status", "?"),
                         bool(status.get("ready")),
                         f" self={status['selfJid']}" if status.get("selfJid") else "")
+                    self._apply_session_status(status)
                 except Exception as exc:
                     logger.warning("获取 WhatsApp Gateway 状态失败: %s", exc)
                 log("WhatsApp 适配器已连接: %s", self._base_url)
-                self._mark_running()
                 await self._restart_health_monitor()
                 # Other plugins may finish registering after this adapter is created.
                 # Refresh here so legacy-prefix compatibility and command pre-ack see
@@ -2756,36 +2757,11 @@ class WhatsAppPlatformAdapter(Platform):
             if self._stopped.is_set():
                 return
             try:
-                status = await self.client.status()
-                ready = bool(status.get("ready"))
-                gw_status = status.get("status", "")
-                ok = bool(status.get("ok", True)) and ready
-                if ok:
-                    if not self._gateway_healthy:
-                        logger.info("WhatsApp Gateway: 已恢复健康")
-                    self._gateway_healthy = True
-                    self._mark_running()
-                elif gw_status in (
-                    "logged_out",
-                    "session_invalid",
-                    "resetting",
-                    "qr_pending",
-                    "qr_expired",
-                    "pairing",
-                    "pairing_restart",
-                    "starting",
-                ):
-                    if self._gateway_healthy:
-                        logger.debug("WhatsApp Gateway 处于 %s 状态，跳过自动重启", gw_status)
-                    self._gateway_healthy = False
-                else:
-                    self._gateway_healthy = False
-                    self._record_gateway_error(f"WhatsApp Gateway not ready: {self._safe_status(status)}")
+                if self._apply_session_status(await self.client.status()) in {FAULT, STALLED}:
                     await self._safe_restart_gateway()
             except asyncio.CancelledError:
                 raise
             except Exception as exc:
-                self._gateway_healthy = False
                 self._record_gateway_error(f"WhatsApp Gateway health check failed: {exc}", exc_info=exc)
                 await self._safe_restart_gateway()
 
@@ -2794,16 +2770,24 @@ class WhatsAppPlatformAdapter(Platform):
             return
         self._restarting = True
         try:
+            self._session_status.reset()
             await self._ensure_gateway_running()
         except Exception as restart_exc:
             self._record_gateway_error(f"WhatsApp Gateway health restart failed: {restart_exc}", exc_info=restart_exc)
         finally:
             self._restarting = False
 
-    def _mark_running(self) -> None:
-        self._status = PlatformStatus.RUNNING
-        self._gateway_healthy = True
-        self.clear_errors()
+    def _apply_session_status(self, status: dict[str, Any]) -> str:
+        """Report the WhatsApp account, not only the Gateway process, to AstrBot."""
+        state, message = self._session_status.assess(status)
+        if state == ONLINE:
+            if self._status != PlatformStatus.RUNNING:
+                logger.info("WhatsApp 账号已在线")
+            self._status = PlatformStatus.RUNNING
+            self.clear_errors()
+        elif message:
+            self._record_gateway_error(message)
+        return state
 
     def _record_gateway_error(self, message: str, exc_info: BaseException | None = None) -> None:
         logger.warning(message)
@@ -2846,15 +2830,11 @@ class WhatsAppPlatformAdapter(Platform):
 
         current = (event.get("status"), event.get("ready"), event.get("selfJid"))
         if current == self._last_gateway_status_log:
-            status_text = event.get("status", "?")
-            status_cn = {"connected": "已连接", "starting": "启动中", "disconnected": "已断开", "connecting": "连接中", "logout": "已登出"}.get(status_text, status_text)
-            logger.debug("WhatsApp Gateway 事件: 状态=%s (重复)", status_cn)
+            logger.debug("WhatsApp Gateway 事件: 状态=%s (重复)", session_label(current[0]))
             return
         self._last_gateway_status_log = current
-        status_text = event.get("status", "?")
-        status_cn = {"connected": "已连接", "starting": "启动中", "disconnected": "已断开", "connecting": "连接中", "logout": "已登出"}.get(status_text, status_text)
         logger.info("WhatsApp Gateway: %s%s",
-                     status_cn,
+                     session_label(current[0]),
                      f" (self={event['selfJid']})" if event.get("selfJid") else "")
 
     def _count_label(self, value: Any) -> str:
