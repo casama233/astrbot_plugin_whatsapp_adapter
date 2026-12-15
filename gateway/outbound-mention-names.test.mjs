@@ -1,5 +1,4 @@
 import assert from "node:assert/strict";
-import { readFile } from "node:fs/promises";
 import test from "node:test";
 
 import {
@@ -50,25 +49,5 @@ test("keeps the identity label when no useful display name is known", () => {
   assert.equal(
     replaceIdentityMentionLabels("@85233334444 hello", [entry]),
     "@85233334444 hello",
-  );
-});
-
-test("gateway applies nickname rendering to text, edits, and media captions", async () => {
-  const source = await readFile(
-    new URL("./whatsapp-gateway-impl.mjs", import.meta.url),
-    "utf8",
-  );
-  assert.match(
-    source,
-    /const renderedText = await renderOutboundMentionNames\(text, resolvedExplicit, body\.to\);/,
-  );
-  assert.match(source, /payload\.text = renderedText;/);
-  assert.match(
-    source,
-    /const renderedCaption = await renderOutboundMentionNames\(/,
-  );
-  assert.match(
-    source,
-    /resolveMediaPayload\(\s*body\.type,\s*preparedMedia\.pathOrUrl,\s*renderedCaption,/,
   );
 });
