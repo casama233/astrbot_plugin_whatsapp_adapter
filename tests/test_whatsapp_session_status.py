@@ -308,5 +308,151 @@ class AdapterPlatformStatusTests(unittest.TestCase):
         self.assertEqual(adapter._status, _PlatformStatus.ERROR)
 
 
+class _FakeGatewayClient:
+    """HTTP client stand-in: a reachable Gateway with a scripted account state."""
+
+    def __init__(self, adapter, status, events=(), on_event=None) -> None:
+        self.adapter = adapter
+        self._status = status
+        self._events = list(events)
+        self._on_event = on_event
+
+    async def start(self) -> None:
+        pass
+
+    def update_base_url(self, _url) -> None:
+        pass
+
+    async def health(self):
+        return {"ok": True, "configured": True}
+
+    async def configure(self, _config):
+        return {"config": {}}
+
+    async def status(self):
+        return dict(self._status)
+
+    async def events(self):
+        for event in self._events:
+            yield event
+            if self._on_event:
+                self._on_event(event)
+        self.adapter._stopped.set()
+
+
+class AdapterStatusWiringTests(unittest.TestCase):
+    """Drive the adapter's real connect / event / restart paths against a fake Gateway."""
+
+    @classmethod
+    def setUpClass(cls) -> None:
+        cls.module = _adapter_module()
+        cls.adapter_cls = cls.module.WhatsAppPlatformAdapter
+
+    def _adapter(self, initial=_PlatformStatus.PENDING):
+        inst = object.__new__(self.adapter_cls)
+        inst.config = {"auto_start_gateway": False, "gateway_health_check_interval": 0}
+        inst.gateway_process = None
+        inst._health_task = None
+        inst._last_gateway_status_log = None
+        inst._stopped = asyncio.Event()
+        inst._reconnect_event = asyncio.Event()
+        inst._status = initial
+        inst._errors = []
+
+        def record_error(message, traceback_str=None) -> None:
+            inst._errors.append(message)
+            inst._status = _PlatformStatus.ERROR
+
+        def clear_errors() -> None:
+            inst._errors.clear()
+            if inst._status == _PlatformStatus.ERROR:
+                inst._status = _PlatformStatus.RUNNING
+
+        inst.record_error = record_error
+        inst.clear_errors = clear_errors
+        inst._gateway_config = lambda: {}
+        inst._claim_runtime_owner = AsyncMock()
+        inst._shutdown_gateway_transport = AsyncMock()
+        inst._release_runtime_owner = Mock()
+        inst._ensure_gateway_running = AsyncMock()
+        return inst
+
+    def _run(self, inst) -> None:
+        with (
+            patch.object(self.module, "PlatformStatus", _PlatformStatus),
+            patch.object(self.module, "_release_gateway_endpoint"),
+            patch.object(self.adapter_cls, "_base_url", "http://127.0.0.1:1"),
+        ):
+            asyncio.run(inst.run())
+
+    def test_connecting_to_a_logged_out_account_reports_error_not_running(self) -> None:
+        inst = self._adapter(initial=_PlatformStatus.RUNNING)
+        inst.client = _FakeGatewayClient(inst, {"ok": True, "ready": False, "status": "logged_out"})
+        self._run(inst)
+        self.assertEqual(inst._status, _PlatformStatus.ERROR)
+        self.assertEqual(len(inst._errors), 1)
+        self.assertIn("未登录", inst._errors[0])
+        inst._ensure_gateway_running.assert_not_called()
+
+    def test_connecting_to_a_qr_wait_reports_error(self) -> None:
+        inst = self._adapter()
+        inst.client = _FakeGatewayClient(inst, {"ok": True, "ready": False, "status": "qr_expired"})
+        self._run(inst)
+        self.assertEqual(inst._status, _PlatformStatus.ERROR)
+        self.assertIn("登录二维码已过期", inst._errors[0])
+
+    def test_connecting_to_a_linked_account_reports_running(self) -> None:
+        inst = self._adapter()
+        inst.client = _FakeGatewayClient(inst, {"ok": True, "ready": True, "status": "connected"})
+        self._run(inst)
+        self.assertEqual(inst._status, _PlatformStatus.RUNNING)
+        self.assertEqual(inst._errors, [])
+
+    def test_status_events_update_the_platform_status(self) -> None:
+        trace = []
+        inst = self._adapter()
+        inst.client = _FakeGatewayClient(
+            inst,
+            {"ok": True, "ready": True, "status": "connected"},
+            events=[
+                {"type": "status", "status": "logged_out", "ready": False},
+                {"type": "status", "status": "qr_pending", "ready": False},
+                {"type": "status", "status": "connected", "ready": True, "selfJid": "1@s.whatsapp.net"},
+            ],
+            on_event=lambda event: trace.append((event["status"], inst._status, len(inst._errors))),
+        )
+        self._run(inst)
+        self.assertEqual(trace, [
+            ("logged_out", _PlatformStatus.ERROR, 1),
+            ("qr_pending", _PlatformStatus.ERROR, 1),  # one login wait, one error
+            ("connected", _PlatformStatus.RUNNING, 0),
+        ])
+
+    def test_restart_after_a_stall_opens_a_new_recovery_window(self) -> None:
+        clock = _Clock()
+        inst = self._adapter(initial=_PlatformStatus.RUNNING)
+        inst._session_status = self.module.SessionStatus(clock)
+        inst._force_gateway_restart = False
+        forced = []
+
+        async def ensure_running() -> None:
+            forced.append(inst._force_gateway_restart)
+
+        inst._ensure_gateway_running = ensure_running
+
+        class _Advancing(_FakeClient):
+            async def status(self):
+                clock.now += RECOVERY_LIMIT_SECONDS / 2
+                return await super().status()
+
+        # Ticks at 0, 210, 420 (stall -> restart), then 0 and 210 s into the new window.
+        inst.client = _Advancing(inst, [{"ok": True, "ready": False, "status": "disconnected"}] * 5)
+        with patch.object(self.module, "PlatformStatus", _PlatformStatus):
+            asyncio.run(inst._health_monitor_loop(0.001))
+        self.assertEqual(forced, [True])
+        self.assertEqual(len(inst._errors), 1)
+        self.assertIn("秒未恢复", inst._errors[0])
+
+
 if __name__ == "__main__":
     unittest.main()
