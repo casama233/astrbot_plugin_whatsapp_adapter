@@ -236,6 +236,28 @@ class AdapterPlatformStatusTests(unittest.TestCase):
         self.assertEqual(len(inst._errors), 1)
         self.assertIn("未登录", inst._errors[0])
 
+    def test_restarted_run_keeps_the_reported_episode(self) -> None:
+        inst = object.__new__(self.adapter_cls)
+        tracker = self.module.SessionStatus()  # same module as the running adapter
+        tracker.assess({"status": "qr_expired"})
+        inst._session_status = tracker
+        inst._stopped = asyncio.Event()
+        inst._reconnect_event = asyncio.Event()
+        inst._claim_runtime_owner = AsyncMock()
+        inst._shutdown_gateway_transport = AsyncMock()
+        inst._release_runtime_owner = Mock()
+
+        async def connect() -> None:
+            inst._stopped.set()
+
+        inst._connect_gateway = connect
+        with (
+            patch.object(self.module, "_release_gateway_endpoint"),
+            patch.object(self.adapter_cls, "_base_url", "http://127.0.0.1:1"),
+        ):
+            asyncio.run(inst.run())
+        self.assertIs(inst._session_status, tracker)
+
     def test_logged_out_account_is_an_error_not_running(self) -> None:
         adapter = self._adapter([{"ok": True, "ready": False, "status": "qr_expired"}] * 20)
         self.assertEqual(adapter._status, _PlatformStatus.ERROR)

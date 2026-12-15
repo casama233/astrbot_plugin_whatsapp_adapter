@@ -1210,8 +1210,9 @@ class WhatsAppPlatformAdapter(Platform):
                 self._stopped.clear()
                 self._reconnect_event.clear()
             await self._claim_runtime_owner()
-            # Per run, not __init__: a hot class swap keeps the instance alive.
-            self._session_status = SessionStatus()
+            # Hot reload swaps __class__ without calling __init__.
+            if not isinstance(getattr(self, "_session_status", None), SessionStatus):
+                self._session_status = SessionStatus()
             logger.info("正在启动 WhatsApp 适配器事件循环: gateway=%s", self._base_url)
             try:
                 while not self._stopped.is_set():
@@ -2760,7 +2761,6 @@ class WhatsAppPlatformAdapter(Platform):
             try:
                 state = self._apply_session_status(await self.client.status())
                 if state in {FAULT, STALLED}:
-                    # A stalled account session sits behind a healthy process.
                     self._force_gateway_restart = state == STALLED
                     await self._safe_restart_gateway()
             except asyncio.CancelledError:
@@ -2783,7 +2783,6 @@ class WhatsAppPlatformAdapter(Platform):
             self._restarting = False
 
     def _apply_session_status(self, status: dict[str, Any]) -> str:
-        """Report the WhatsApp account, not only the Gateway process, to AstrBot."""
         state, message = self._session_status.assess(status)
         if state == ONLINE:
             if self._status != PlatformStatus.RUNNING:
