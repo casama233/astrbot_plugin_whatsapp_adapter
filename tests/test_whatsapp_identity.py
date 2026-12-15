@@ -319,6 +319,82 @@ class WhatsAppIdentityTests(unittest.TestCase):
                 "lid-123",
             )
 
+    def _write_mapping(self, auth_root: Path, pairs: dict[str, str]) -> None:
+        (auth_root / self.identity.LID_MAPPINGS_FILENAME).write_text(
+            json.dumps({"version": 1, "lidToPn": pairs}),
+            "utf-8",
+        )
+
+    def _projection_file(self, auth_root: Path) -> dict:
+        return json.loads((auth_root / self.identity.IDENTITY_PROJECTIONS_FILENAME).read_text("utf-8"))
+
+    def test_first_exposed_public_id_wins_when_the_mapping_arrives_after_restart(self) -> None:
+        identity = self.identity
+        for exposed, winner, orders in (
+            (["123@lid", "111@s.whatsapp.net"], "lid-123", {"123@lid": 1, "111@s.whatsapp.net": 2}),
+            (["111@s.whatsapp.net", "123@lid"], "111", {"111@s.whatsapp.net": 1, "123@lid": 2}),
+        ):
+            with self.subTest(first=exposed[0]), tempfile.TemporaryDirectory() as tmp:
+                auth_root = Path(tmp)
+                cache = identity.IdentityMappingCache()
+                self.assertEqual(
+                    [cache.project_public_id(jid) for jid in exposed],
+                    ["lid-123", "111"] if exposed[0] == "123@lid" else ["111", "lid-123"],
+                )
+                self.assertTrue(identity.save_identity_projections(auth_root, cache))
+                payload = self._projection_file(auth_root)
+                self.assertEqual(payload["projectionOrder"], orders)
+                self.assertEqual(payload["lidToPublic"], {"123@lid": "lid-123"})
+                self.assertEqual(payload["pnToPublic"], {"111@s.whatsapp.net": "111"})
+
+                self._write_mapping(auth_root, {"123@lid": "111@s.whatsapp.net"})
+                restarted = identity.IdentityMappingCache()
+                self.assertEqual(identity.load_identity_state(auth_root, restarted), 1)
+                self.assertEqual(restarted.public_by_identity, {"lid:123": winner, "pn:111": winner})
+                self.assertEqual(restarted.project_public_id("123@lid"), winner)
+                self.assertEqual(restarted.project_public_id("111@s.whatsapp.net"), winner)
+
+    def test_a_fresh_writer_never_outranks_projections_already_on_disk(self) -> None:
+        identity = self.identity
+        with tempfile.TemporaryDirectory() as tmp:
+            auth_root = Path(tmp)
+            (auth_root / identity.IDENTITY_PROJECTIONS_FILENAME).write_text(json.dumps({
+                "version": 1,
+                "lidToPublic": {"123@lid": "lid-123", "124@lid": "lid-124"},
+                "pnToPublic": {"333@s.whatsapp.net": "333"},
+                # Unusable orders are ranked after every valid one, by JID.
+                "projectionOrder": {"123@lid": 5, "124@lid": "x", "333@s.whatsapp.net": 0},
+            }), "utf-8")
+            writer = identity.IdentityMappingCache()  # e.g. a hot-reloaded adapter
+            self.assertEqual(writer.project_public_id("222@s.whatsapp.net"), "222")
+            self.assertEqual(writer.projection_order, {"pn:222": 1})
+            self.assertTrue(identity.save_identity_projections(auth_root, writer))
+            self.assertEqual(self._projection_file(auth_root)["projectionOrder"], {
+                "123@lid": 5, "124@lid": 6, "333@s.whatsapp.net": 7, "222@s.whatsapp.net": 8,
+            })
+            # The writer adopts the merged ranking for later mappings.
+            self.assertEqual(writer.projection_order["pn:222"], 8)
+            self.assertEqual(writer.public_by_identity["lid:123"], "lid-123")
+
+            self._write_mapping(auth_root, {"123@lid": "222@s.whatsapp.net"})
+            restarted = identity.IdentityMappingCache()
+            identity.load_identity_state(auth_root, restarted)
+            self.assertEqual(restarted.project_public_id("222@s.whatsapp.net"), "lid-123")
+
+    def test_projection_file_with_another_version_is_ignored_and_kept(self) -> None:
+        identity = self.identity
+        with tempfile.TemporaryDirectory() as tmp:
+            auth_root = Path(tmp)
+            path = auth_root / identity.IDENTITY_PROJECTIONS_FILENAME
+            future = {"version": 2, "lidToPublic": {"123@lid": "lid-123"}, "projectionOrder": {"123@lid": 1}}
+            path.write_text(json.dumps(future), "utf-8")
+            restarted = identity.IdentityMappingCache()
+            identity.load_identity_state(auth_root, restarted)
+            self.assertEqual(restarted.public_by_identity, {})
+            self.assertEqual(restarted.project_public_id("123@lid"), "lid-123")
+            self.assertFalse(identity.save_identity_projections(auth_root, restarted))
+            self.assertEqual(json.loads(path.read_text("utf-8")), future)
+
     def test_mapping_caches_are_isolated_by_adapter_account(self) -> None:
         identity = self.identity
         first = identity.IdentityMappingCache()

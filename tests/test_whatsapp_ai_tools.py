@@ -196,16 +196,6 @@ class WhatsAppAiToolTests(unittest.IsolatedAsyncioTestCase):
         with self.assertRaisesRegex(tools.WhatsAppToolRejected, "必须在"):
             tools.normalize_poll("Question", ["A", "B"], 3)
 
-    def test_main_registers_documented_current_session_tools(self) -> None:
-        source = (ROOT / "main.py").read_text("utf-8")
-        for name in (
-            "whatsapp_create_poll",
-            "whatsapp_share_contact",
-            "whatsapp_create_event",
-        ):
-            self.assertIn(f'@filter.llm_tool(name="{name}")', source)
-        self.assertIn("options(array[string])", source)
-        self.assertNotIn("whatsapp_create_sticker", source)
 
 
 if __name__ == "__main__":

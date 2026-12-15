@@ -676,6 +676,30 @@ class ProcessChainTests(unittest.IsolatedAsyncioTestCase):
             self.edited.append((message_id, text))
             return {"id": message_id}
 
+    async def test_video_components_are_sent_through_the_inline_video_helper(self) -> None:
+        client = self.Client()
+        # The Video class the helpers module bound at import time.
+        video = helpers.process_message_chain.__globals__["Video"]()
+        video.file = "/tmp/clip.mp4"
+        calls = []
+
+        async def send_inline_video(*args, **kwargs):
+            calls.append((args, kwargs))
+
+        resolve = lambda value: asyncio.sleep(0, result=f"resolved:{value}")  # noqa: E731
+        with patch.dict(helpers.process_message_chain.__globals__, {"send_inline_video": send_inline_video}):
+            await helpers.process_message_chain(
+                client, "target", [Plain("look"), video],
+                use_caption=True, resolve_media_func=resolve, quoted_message_id="q-1",
+            )
+        self.assertEqual(len(calls), 1)
+        (sent_client, target, path, caption), kwargs = calls[0]
+        self.assertIs(sent_client, client)
+        self.assertEqual((target, path, caption), ("target", "resolved:/tmp/clip.mp4", "look"))
+        self.assertEqual(kwargs.get("quoted_message_id"), "q-1")
+        self.assertEqual(client.media, [])
+        self.assertEqual(client.sent, [])
+
     async def test_adjacent_plain_components_are_converted_once(self) -> None:
         client = self.Client()
         pending, mentions = await helpers.process_message_chain(

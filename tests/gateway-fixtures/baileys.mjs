@@ -7,6 +7,21 @@ import path from 'node:path';
 import { appendFileSync } from 'node:fs';
 let socketCount = 0;
 const deliveryKey = { id: 'fixture-send', remoteJid: '15550001@s.whatsapp.net', fromMe: true };
+let groupMetadataReply = { subject: 'Fixture Group', owner: '15550001@s.whatsapp.net',
+  participants: [{ id: '15550001@s.whatsapp.net', admin: 'superadmin' }] };
+let current = null;
+// WA_TEST_CONTROL=ipc lets a test drive the newest fake socket over the IPC
+// channel: emit socket events, change what groupMetadata returns, or change
+// in-memory credentials without a creds.update event.
+if (process.env.WA_TEST_CONTROL === 'ipc' && process.send) {
+  process.on('message', ({ id, op, event, payload, metadata, creds }) => {
+    if (op === 'emit') current?.socket.ev.emit(event, payload);
+    else if (op === 'group') groupMetadataReply = metadata;
+    else if (op === 'creds') Object.assign(current.auth.creds, creds);
+    process.send({ id, ok: Boolean(current) });
+  });
+  process.channel?.unref();
+}
 export default function makeSocket({ auth, getMessage }) {
   const instance = ++socketCount;
   if (process.env.WA_TEST_SOCKET_LOG) appendFileSync(process.env.WA_TEST_SOCKET_LOG, `${instance}\n`);
@@ -15,10 +30,9 @@ export default function makeSocket({ auth, getMessage }) {
   const socket = {
     ev, authState: auth, user: { id: '15550000@s.whatsapp.net' },
     end() {}, sendPresenceUpdate: async () => {}, readMessages: async () => {},
-    groupMetadata: async (id) => ({ id, subject: 'Fixture Group', owner: '15550001@s.whatsapp.net',
-      participants: [{ id: '15550001@s.whatsapp.net', admin: 'superadmin' }] }),
-    sendMessage: async (to, payload) => {
-      await appendFile(process.env.WA_TEST_SEND_LOG, JSON.stringify({ to, payload }) + '\n');
+    groupMetadata: async (id) => ({ id, ...groupMetadataReply }),
+    sendMessage: async (to, payload, options) => {
+      await appendFile(process.env.WA_TEST_SEND_LOG, JSON.stringify({ to, payload, options }) + '\n');
       if (process.env.WA_TEST_RETRY_LOG && payload.text) {
         const key = { ...deliveryKey, remoteJid: to };
         setImmediate(() => ev.emit('messages.update', [
@@ -29,6 +43,7 @@ export default function makeSocket({ auth, getMessage }) {
       return { key: { id: 'fixture-send', remoteJid: to }, message: payload };
     },
   };
+  current = { socket, auth };
   setImmediate(async () => {
     if (process.env.WA_TEST_LOGIN_FLOW === 'qr-pairing') {
       ev.emit('connection.update', { isNewLogin: true });

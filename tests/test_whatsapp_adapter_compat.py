@@ -474,10 +474,6 @@ class WhatsAppAdapterCompatibilityTests(unittest.TestCase):
         self.assertIn("Shenzhen — Guangdong", message.message_str)
         self.assertIn("extra guests allowed", message.message_str)
 
-    def test_platform_group_role_does_not_expand_astrbot_admin_permissions(self) -> None:
-        source = (ROOT / "whatsapp_adapter.py").read_text("utf-8")
-        self.assertNotRegex(source, r"(?m)^\s*event\.role\s*=")
-
     def test_mention_all_matches_qq_chain_and_message_str_semantics(self) -> None:
         adapter = object.__new__(self.module.WhatsAppPlatformAdapter)
         adapter.config = {"parse_inbound_formatting": False}

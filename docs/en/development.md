@@ -70,7 +70,7 @@ Current main uses a **release-pinned transaction v2** updater. The Login Page mu
 
 `sandbox-confirm.js` is now only a harmless compatibility asset for cached old Page HTML. Do not restore the old `window.confirm` shim.
 
-`scripts/plugin-page-sandbox-confirm.test.mjs` locks down the modal-free flow, absence of dynamic HTML sinks, `createTwoStepGate`, and exact candidate identity submission. Localization must layer on top of those tests, not replace them.
+`scripts/plugin-page-sandbox-confirm.test.mjs` locks down `createTwoStepGate` behaviour, and `tests/test_source_guards.py` locks down the modal-free flow, absence of dynamic HTML sinks, and exact candidate identity submission. Localization must layer on top of those tests, not replace them.
 
 ## Local checks
 

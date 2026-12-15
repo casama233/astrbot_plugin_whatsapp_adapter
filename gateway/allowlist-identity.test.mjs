@@ -97,3 +97,63 @@ test("allowlist LID prewarming rejects malformed PN and LID transports", async (
     null,
   );
 });
+
+test("a wildcard allowlist entry admits every sender, an empty list admits none", () => {
+  const identities = new RuntimeIdentityRegistry();
+  for (const sender of ["85291234567@s.whatsapp.net", "123@lid", "+1555", "anything"]) {
+    assert.equal(allowedByIdentityList(sender, ["*"], identities), true, sender);
+    assert.equal(allowedByIdentityList(sender, [" * "], identities), true, sender);
+    assert.equal(allowedByIdentityList(sender, ["+85200000000", "*"]), true, sender);
+    assert.equal(allowedByIdentityList(sender, [], identities), false, sender);
+    assert.equal(allowedByIdentityList(sender, undefined, identities), false, sender);
+  }
+  assert.equal(normalizeAllowlistIdentity(" * "), "*");
+  assert.equal(normalizeAllowlistIdentity(""), "");
+  assert.equal(normalizeGroupAllowlistValue(" * "), "*");
+});
+
+test("international phone entries match the sender's PN JID with or without a plus", () => {
+  assert.equal(normalizeAllowlistIdentity("+85291234567"), "85291234567@s.whatsapp.net");
+  assert.equal(normalizeAllowlistIdentity("  85291234567  "), "85291234567@s.whatsapp.net");
+  assert.equal(normalizeAllowlistIdentity("85291234567:12@s.whatsapp.net"), "85291234567@s.whatsapp.net");
+  assert.equal(normalizeAllowlistIdentity("+852 9123 4567"), "+852 9123 4567");
+  // Without a registry the comparison is plain equality after normalization.
+  assert.equal(allowedByIdentityList("+85291234567", ["85291234567@s.whatsapp.net"]), true);
+  assert.equal(allowedByIdentityList("85291234567@s.whatsapp.net", ["+85291234567"]), true);
+  assert.equal(allowedByIdentityList("85291234568@s.whatsapp.net", ["+85291234567"]), false);
+});
+
+test("LID prewarming survives lookup failures and reports each failing stage", async () => {
+  const errors = [];
+  const onError = (error, stage, pnJid) => errors.push([error.message, stage, pnJid]);
+  const failingLookup = {
+    async onWhatsApp() { throw new Error("offline"); },
+    signalRepository: { lidMapping: { async getLIDForPN(value) { return value === "321@s.whatsapp.net" ? "654@lid" : null; } } },
+  };
+  assert.deepEqual(
+    await resolveAllowlistPnToLid("321@s.whatsapp.net", failingLookup, onError),
+    { lidJid: "654@lid", pnJid: "321@s.whatsapp.net" },
+  );
+  assert.deepEqual(errors, [["offline", "onWhatsApp", "321@s.whatsapp.net"]]);
+
+  errors.length = 0;
+  const failingMapping = {
+    async onWhatsApp() { return [{ exists: false, jid: "999@s.whatsapp.net" }]; },
+    signalRepository: { lidMapping: { async getLIDForPN() { throw new Error("store closed"); } } },
+  };
+  assert.equal(await resolveAllowlistPnToLid("321@s.whatsapp.net", failingMapping, onError), null);
+  assert.deepEqual(errors, [["store closed", "lidMapping.getLIDForPN", "321@s.whatsapp.net"]]);
+
+  // onWhatsApp may canonicalize the PN; only an existing, numeric PN is adopted.
+  const canonical = {
+    async onWhatsApp() {
+      return [{ exists: false, jid: "111@s.whatsapp.net" }, { exists: true, jid: "222:3@s.whatsapp.net" }];
+    },
+    signalRepository: { lidMapping: { async getLIDForPN(value) { return value === "222@s.whatsapp.net" ? "777@lid" : null; } } },
+  };
+  assert.deepEqual(
+    await resolveAllowlistPnToLid("321@s.whatsapp.net", canonical),
+    { lidJid: "777@lid", pnJid: "222@s.whatsapp.net" },
+  );
+  assert.equal(await resolveAllowlistPnToLid("321@s.whatsapp.net", null), null);
+});

@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import ast
 import json
-import re
 import unittest
 from pathlib import Path
 
@@ -146,6 +145,35 @@ class WhatsAppConfigPolicyTests(unittest.TestCase):
         self.assertEqual(effective["gateway_port"], 19999)
         self.assertNotIn("gateway_port", migrated)
 
+    def test_legacy_pre_ack_public_strings_map_to_modes(self) -> None:
+        cases = {
+            "true": "mentions", " Yes ": "mentions", "ON": "mentions", "1": "mentions",
+            "false": "never", "0": "never", "no": "never", " Off": "never", "NONE": "never",
+            "always": "always", " NEVER ": "never", "mentions": "mentions",
+            "sometimes": "mentions", "": "mentions", None: "mentions", 0: "mentions",
+        }
+        for value, expected in cases.items():
+            with self.subTest(value=value):
+                self.assertEqual(normalize_pre_ack_public(value), expected)
+
+    def test_legacy_gateway_adoption_prefers_the_enabled_instance(self) -> None:
+        plugin = {"gateway_port": 18789, "log_level": "info"}
+        disabled = {"type": "whatsapp", "enable": False, "gateway_port": 17000, "log_level": "trace"}
+        enabled = {"type": "whatsapp", "enable": True, "gateway_port": 18000, "log_level": " DEBUG "}
+        other = {"type": "telegram", "enable": True, "gateway_port": 16000}
+        effective, migrated = adopt_legacy_gateway_defaults(plugin, [other, disabled, enabled])
+        self.assertEqual(migrated, {"gateway_port": 18000, "log_level": "debug"})
+        self.assertEqual(effective["log_level"], "debug")
+
+        # Only the first WhatsApp instance is adopted, even if it changes nothing.
+        effective, migrated = adopt_legacy_gateway_defaults(plugin, [
+            {"type": "whatsapp", "enable": True, "log_level": "INFO"},
+            {"type": "whatsapp", "enable": True, "gateway_port": 18000},
+        ])
+        self.assertEqual(migrated, {})
+        self.assertEqual(effective, plugin)
+        self.assertEqual(adopt_legacy_gateway_defaults(plugin, [other, "not a mapping"]), (plugin, {}))
+
     def test_legacy_behavior_only_preserves_explicit_changes(self) -> None:
         config = dict(LEGACY_BEHAVIOR_DEFAULTS)
         config["send_read_receipts"] = False
@@ -196,57 +224,6 @@ class WhatsAppConfigPolicyTests(unittest.TestCase):
         self.assertTrue(set(PLUGIN_DEFAULT_ALIASES) <= set(schema))
         for fixed_key in FIXED_RUNTIME_KEYS:
             self.assertNotIn(fixed_key, schema)
-
-    def test_source_integrations_and_version(self) -> None:
-        adapter = _adapter_implementation_source()
-        wrapper = (ROOT / "whatsapp_adapter.py").read_text("utf-8")
-        main = (ROOT / "main.py").read_text("utf-8")
-        updater = (ROOT / "plugin_updater.py").read_text("utf-8")
-        metadata = (ROOT / "metadata.yaml").read_text("utf-8")
-        self.assertRegex(
-            adapter,
-            re.compile(
-                r"^RUNTIME_DEFAULT_CONFIG: dict\[str, Any\] = \{\n    \*\*BASE_GATEWAY_CONFIG,",
-                re.MULTILINE,
-            ),
-        )
-        self.assertNotRegex(
-            adapter,
-            re.compile(
-                r"^DEFAULT_CONFIG: dict\[str, Any\] = \{\n    \*\*BASE_GATEWAY_CONFIG,",
-                re.MULTILINE,
-            ),
-        )
-        self.assertIn("get_runtime_plugin_defaults()", adapter)
-        self.assertIn("extract_legacy_behavior_overrides(platform_config)", adapter)
-        self.assertIn("platform_migration(config)", adapter)
-        self.assertIn("_message_matches_known_command", adapter)
-        self.assertRegex(adapter, r"await self\._restart_health_monitor\(\)[\s\S]*self\._refresh_registered_commands\(\)")
-        self.assertIn("apply_group_name", wrapper)
-        self.assertIn("migrate_plugin_configuration", main)
-        self.assertIn("await self._reload_active_adapters()", main)
-        self.assertIn("set_runtime_plugin_defaults", main)
-        self.assertIn('f"/{PLUGIN_NAME}/update/check"', main)
-        self.assertIn('f"/{PLUGIN_NAME}/update/install"', main)
-        self.assertIn('f"/{PLUGIN_NAME}/pair-code"', main)
-        self.assertIn("self.page_client.pair_code(phone)", main)
-        self.assertIn("atomic_swap_plugin", main)
-        self.assertIn("restore_plugin_backup", main)
-        self.assertIn("api.github.com/repos/{PLUGIN_REPOSITORY}/releases", updater)
-        self.assertIn("TRUSTED_DOWNLOAD_HOSTS", updater)
-        self.assertIn("MAX_ARCHIVE_BYTES", updater)
-        main_version = re.search(r'^PLUGIN_VERSION = "([^"]+)"$', main, re.MULTILINE)
-        metadata_version = re.search(r"^version: ([^\s]+)$", metadata, re.MULTILINE)
-        self.assertIsNotNone(main_version)
-        self.assertIsNotNone(metadata_version)
-        self.assertEqual(main_version.group(1), metadata_version.group(1))
-        self.assertRegex(main_version.group(1), r"^\d+\.\d+\.\d+$")
-        self.assertIn('astrbot_version: ">=4.24.2,<5"', metadata)
-        self.assertNotIn("support_platforms:", metadata)
-        self.assertIn("category: 三方集成", metadata)
-        self.assertIn("from .whatsapp_web import json_response, request", main)
-        web = (ROOT / "whatsapp_web.py").read_text("utf-8")
-        self.assertIn("from astrbot.api.web import json_response, request", web)
 
 
 if __name__ == "__main__":

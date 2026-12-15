@@ -11,8 +11,6 @@ from contextlib import ExitStack
 from pathlib import Path
 from unittest.mock import patch
 
-ROOT = Path(__file__).resolve().parents[1]
-
 _astrbot = types.ModuleType("astrbot")
 _astrbot.logger = logging.getLogger("whatsapp-video-tests")
 sys.modules.setdefault("astrbot", _astrbot)
@@ -210,23 +208,6 @@ class InlineVideoTests(InlineVideoTestBase):
                     )
                 ],
             )
-
-
-class InlineVideoWiringContractTests(unittest.TestCase):
-    """The dispatcher must keep routing oversized videos through the helper
-    and the Gateway must keep letting Baileys build native media previews."""
-
-    def test_helpers_dispatch_video_through_inline_helper(self):
-        text = (ROOT / "_whatsapp_helpers_impl.py").read_text(encoding="utf-8")
-        self.assertIn("from .whatsapp_video import send_inline_video", text)
-        self.assertEqual(text.count("await send_inline_video("), 1)
-
-    def test_gateway_keeps_native_media_thumbnail(self):
-        text = (ROOT / "gateway" / "whatsapp-gateway-impl.mjs").read_text(encoding="utf-8")
-        self.assertNotIn("payload.jpegThumbnail = null", text)
-        self.assertIn(
-            "Leave jpegThumbnail unset so Baileys generates the native media preview", text
-        )
 
 
 if __name__ == "__main__":

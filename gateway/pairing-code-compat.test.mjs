@@ -1,5 +1,4 @@
 import assert from "node:assert/strict";
-import { readFile } from "node:fs/promises";
 import test from "node:test";
 
 import {
@@ -112,14 +111,3 @@ test("blocks concurrent and cooldown pairing requests without retaining secrets"
   nextLease.finish();
 });
 
-
-test("Gateway route keeps pairing credentials out of logs", async () => {
-  const source = await readFile(
-    new URL("./whatsapp-gateway-impl.mjs", import.meta.url),
-    "utf8",
-  );
-  assert.match(source, /normalizePairingPhone\(body\.phone\)/);
-  assert.match(source, /pairingCodePolicy\.begin\(\)/);
-  assert.doesNotMatch(source, /log\.(?:info|warn|error)\(\s*\{\s*phone\s*,\s*code/);
-  assert.doesNotMatch(source, /log\.(?:info|warn|error)\(\s*\{[^}]*phone/);
-});
