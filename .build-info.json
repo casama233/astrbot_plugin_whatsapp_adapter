@@ -1,6 +1,6 @@
 {
-  "version": "0.2.55",
-  "sourceCommit": "0cd7234d0dc24596a21e2396532dcd603282af44",
+  "version": "0.2.56",
+  "sourceCommit": "645ec1d1f0dd92f9e80bca0a8d028de92e5f0969",
   "files": {
     ".astrbot-plugin/i18n/en-US.json": "1dd3d962b8cb23ce81dcf3604494dc37f0ccfb6595b65e15160181f34dfa0837",
     ".astrbot-plugin/i18n/zh-CN.json": "79e3e9be72feb57b6d80576dfa18366849dcfe3b84ad5fa365eafade8c157391",
@@ -34,11 +34,11 @@
     "gateway_stability.py": "78008e1c58be8137c82a889097f31a57b3bd9be28a3a4e4fffe7d3bddd33f8c6",
     "group_name_compat.py": "2ef80ea6aaf8eaa9ea4f42b69648d157ea974d683a069b2050223fb88a47927d",
     "logo.svg": "e80d0c449c7f935a2e32c6d7e1c075cabae92eea4cdde0d1adf1c767af6c9e7e",
-    "main.py": "e5a39335eac4c2698fe478ce9293e2489850d4a03cb5ce23c42bd1b6ae234869",
+    "main.py": "8cc29061c224dc46c4d73a3ca547ba7b71c26bfb5a1d91184df39365317c4c28",
     "member_tag_compat.py": "eefe984bb1b46a43a8244b1134ad36575af1b2e790a6ddc847bdbaa5421809eb",
-    "metadata.yaml": "4925f94bc877ee47999255ff47b3092174e9d93b92272df12aaed375a6e4626f",
-    "package-lock.json": "4445d47d1ab7f07ae20a1ea1a7f56e97dd75bbf8c27d4f68aa2d542d0d6137e1",
-    "package.json": "08c42afb9afd47bfc169dac963f39399afafe8ad672415bce8791561481ca28e",
+    "metadata.yaml": "afbeba5e7254912f8ad8328512e6c80fecc4c39c0da57baac8287db27875caeb",
+    "package-lock.json": "8911136ea3bbb6b999a79464be47562bb63750b031a1de9298ff9e609987bbac",
+    "package.json": "83e67e9f4d2a0af172aac49cb892c138e7061a45a4d56c0704b9cb116f2c0465",
     "pages/whatsapp-login/app.js": "a8035db066b30052fb9075a6373c12b6eaeef6e61004c95b785ff637c9da6566",
     "pages/whatsapp-login/index.html": "5aad02e3e9a87a50eafcbb1b4f792625fb9a69d7746c218b1096e890b43f289b",
     "pages/whatsapp-login/sandbox-confirm.js": "ee92b10ca68d46099369c2deb841d7a0723ac9206a897752150c8c1c907d69e3",
@@ -65,7 +65,7 @@
     "whatsapp_reaction_journal.py": "a7354823515493ff2cf80469492785e6ffd2aac1d637e491d44e1ed80b45a635",
     "whatsapp_session_status.py": "5a0e105d0606d2ea4daf519595628239293aa6c841231baddaefd88f2a817dd2",
     "whatsapp_streaming_concurrency.py": "3c4a0317faff0921aa22b2acbed5c038cdd21560b76cd0528c1e15156e3c9f85",
-    "whatsapp_video.py": "8599de40d6abcfbfa146b89e63bb6388750556a9516e5495fd9529672929731d",
+    "whatsapp_video.py": "53451fb17e1d001b770a2682f6c8b50c74629e2cd75be4ec0a5274924e2fae2b",
     "whatsapp_web.py": "165e25a8127cbabe707d200522911eaca297f7688dd1c93370a8b932b299ad4e"
   }
 }

@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.2.56] - 2026-12-18
+
+- Convert local videos that WhatsApp phones cannot play (such as VP9, HEVC, AV1, 10-bit video or non-AAC audio) to H.264/AAC before sending. Previously only files above 100 MiB were converted, so a small VP9 video arrived as "this video file is no longer available".
+- Keep such conversions at constant quality and up to 720p so small files stay small. Playable videos are still sent unchanged.
+- Write converted videos to AstrBot's data/temp, where the Gateway accepts them. Copies in the system temp directory were refused, which also broke sending files above 100 MiB.
+- ffmpeg and ffprobe remain optional: without them videos are sent as before.
+
 ## [0.2.55] - 2026-12-15
 
 - Fix v0.2.54 after an in-place plugin update or reload: the live adapter is reused without re-running its constructor, so it lacked the new status tracker and kept reconnecting with an error every few seconds. The tracker is now created when each run starts and kept across restarted runs.
