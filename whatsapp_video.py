@@ -1,4 +1,4 @@
-"""Prepare oversized local videos for WhatsApp's inline media path."""
+"""Prepare local videos WhatsApp cannot take as they are for its inline media path."""
 
 from __future__ import annotations
 
@@ -16,6 +16,9 @@ from astrbot import logger
 # transcode budget leaves room for audio and MP4 overhead under that limit.
 INLINE_VIDEO_SIZE_LIMIT = 100 * 1024**2
 INLINE_VIDEO_BITRATE_BUDGET = 94 * 1024**2
+# WhatsApp only plays H.264 video with AAC audio. It accepts an upload in any
+# codec, but the phone then reports that the file is no longer available.
+PLAYABLE_PIXEL_FORMATS = {"yuv420p", "yuvj420p"}
 
 
 def _local_path(source: str, parsed) -> Path | None:
@@ -37,9 +40,99 @@ def _local_path(source: str, parsed) -> Path | None:
     return Path(source)
 
 
+def _playable(streams: list[dict]) -> bool:
+    """Tell whether WhatsApp phones can play the probed streams unchanged."""
+    video = next((item for item in streams if item.get("codec_type") == "video"), None)
+    audio = next((item for item in streams if item.get("codec_type") == "audio"), None)
+    if video is None:
+        raise ValueError("no video stream")
+    return (
+        video.get("codec_name") == "h264"
+        and video.get("pix_fmt") in PLAYABLE_PIXEL_FORMATS
+        and (audio is None or audio.get("codec_name") == "aac")
+    )
+
+
+async def _reap(process) -> None:
+    """Stop a helper process that is still running."""
+    if process is not None and process.returncode is None:
+        process.kill()
+        await process.wait()
+
+
+async def _encode(path: Path, output: Path, seconds, oversized: bool) -> None:
+    """Write an H.264/AAC copy of ``path`` that fits the inline limit."""
+    duration = float(seconds)
+    if duration <= 0:
+        raise ValueError("invalid video duration")
+    # Capped bitrate avoids an extra analysis pass.
+    bitrate = int(INLINE_VIDEO_BITRATE_BUDGET * 8 / duration) - 128000
+    if bitrate < 100000:
+        raise ValueError("video too long for an inline copy")
+    # Only an oversized source should fill the size budget. A small one keeps
+    # its quality instead, at up to 720p like WhatsApp's own HD setting, so that
+    # changing the codec neither inflates it nor holds the reply up.
+    if oversized:
+        rate = ["-b:v", str(bitrate)]
+        scale = "scale='trunc(min(1280,iw)/2)*2':-2"
+    else:
+        rate = ["-crf", "23"]
+        ratio = "min(1,720/min(iw,ih))"
+        scale = f"scale='trunc(iw*{ratio}/2)*2':'trunc(ih*{ratio}/2)*2'"
+    args = [
+        "ffmpeg",
+        "-nostdin",
+        "-y",
+        "-v",
+        "error",
+        "-i",
+        str(path),
+        "-map",
+        "0:v:0",
+        "-vf",
+        f"{scale},format=yuv420p",
+        "-c:v",
+        "libx264",
+        "-preset",
+        "veryfast",
+        "-threads",
+        "4",
+        *rate,
+        "-maxrate",
+        str(bitrate),
+        "-bufsize",
+        str(bitrate * 2),
+        "-map",
+        "0:a:0?",
+        "-c:a",
+        "aac",
+        "-b:a",
+        "128k",
+        "-movflags",
+        "+faststart",
+        str(output),
+    ]
+    process = None
+    try:
+        process = await asyncio.create_subprocess_exec(
+            *args,
+            stdout=asyncio.subprocess.DEVNULL,
+            stderr=asyncio.subprocess.DEVNULL,
+        )
+        await asyncio.wait_for(process.wait(), 900)
+    finally:
+        await _reap(process)
+    if process.returncode:
+        raise ValueError("video encoding failed")
+    if not 0 < output.stat().st_size <= INLINE_VIDEO_SIZE_LIMIT:
+        raise ValueError("encoded video exceeds inline limit")
+
+
 @asynccontextmanager
 async def inline_video(source: str):
-    """Yield an H.264/AAC copy for oversized local videos, then remove it.
+    """Yield an H.264/AAC copy of an oversized or unplayable local video.
+
+    The copy is removed afterwards.
 
     Args:
         source: Local file, file URI, or remote URL from a Video component.
@@ -53,10 +146,10 @@ async def inline_video(source: str):
         parsed.scheme in {"http", "https"}
         or path is None
         or not path.is_file()
-        or path.stat().st_size <= INLINE_VIDEO_SIZE_LIMIT
     ):
         yield source
         return
+    oversized = path.stat().st_size > INLINE_VIDEO_SIZE_LIMIT
 
     with tempfile.TemporaryDirectory(prefix="astrbot-wa-video-") as temporary:
         output = Path(temporary) / "video.mp4"
@@ -68,7 +161,7 @@ async def inline_video(source: str):
                 "-v",
                 "error",
                 "-show_entries",
-                "format=duration",
+                "format=duration:stream=codec_type,codec_name,pix_fmt",
                 "-of",
                 "json",
                 str(path),
@@ -78,66 +171,18 @@ async def inline_video(source: str):
             raw, _ = await asyncio.wait_for(process.communicate(), 30)
             if process.returncode:
                 raise ValueError("video duration unavailable")
-            duration = float(json.loads(raw)["format"]["duration"])
-            if duration <= 0:
-                raise ValueError("invalid video duration")
-            # Capped bitrate avoids an extra analysis pass.
-            bitrate = int(INLINE_VIDEO_BITRATE_BUDGET * 8 / duration) - 128000
-            if bitrate < 100000:
-                raise ValueError("video too long for an inline copy")
-            args = [
-                "ffmpeg",
-                "-nostdin",
-                "-y",
-                "-v",
-                "error",
-                "-i",
-                str(path),
-                "-map",
-                "0:v:0",
-                "-vf",
-                "scale='min(1280,iw)':-2,format=yuv420p",
-                "-c:v",
-                "libx264",
-                "-preset",
-                "veryfast",
-                "-threads",
-                "4",
-                "-b:v",
-                str(bitrate),
-                "-maxrate",
-                str(bitrate),
-                "-bufsize",
-                str(bitrate * 2),
-                "-map",
-                "0:a:0?",
-                "-c:a",
-                "aac",
-                "-b:a",
-                "128k",
-                "-movflags",
-                "+faststart",
-                str(output),
-            ]
-            process = await asyncio.create_subprocess_exec(
-                *args,
-                stdout=asyncio.subprocess.DEVNULL,
-                stderr=asyncio.subprocess.DEVNULL,
-            )
-            await asyncio.wait_for(process.wait(), 900)
-            if process.returncode:
-                raise ValueError("video encoding failed")
-            if not 0 < output.stat().st_size <= INLINE_VIDEO_SIZE_LIMIT:
-                raise ValueError("encoded video exceeds inline limit")
-            prepared = str(output)
+            probed = json.loads(raw)
+            if oversized or not _playable(probed["streams"]):
+                await _encode(path, output, probed["format"]["duration"], oversized)
+                prepared = str(output)
         except (OSError, ValueError, KeyError, asyncio.TimeoutError) as exc:
-            logger.warning(
-                "WhatsApp inline video preparation failed: %s", type(exc).__name__
-            )
+            # ffmpeg is optional: without it, do not warn about every ordinary video.
+            if oversized or not isinstance(exc, FileNotFoundError):
+                logger.warning(
+                    "WhatsApp inline video preparation failed: %s", type(exc).__name__
+                )
         finally:
-            if process is not None and process.returncode is None:
-                process.kill()
-                await process.wait()
+            await _reap(process)
         yield prepared
 
 
