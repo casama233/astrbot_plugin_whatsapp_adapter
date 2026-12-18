@@ -65,7 +65,7 @@ async function startGateway(t, env = {}) {
       const onMessage = (reply) => {
         if (reply?.id !== id) return;
         child.off("message", onMessage);
-        if (reply.ok) resolve(); else reject(new Error("fixture has no socket yet"));
+        if (reply.ok) resolve(reply.result); else reject(new Error("fixture has no socket yet"));
       };
       child.on("message", onMessage);
       child.send({ ...command, id });
@@ -264,6 +264,20 @@ test("buttons go out as quick replies and every reply shape reaches AstrBot", { 
     assert.equal(event.text, "Yes", id);
     assert.deepEqual(event.extras?.buttonResponse, { selectedButtonId: "y", selectedDisplayText: "Yes" }, id);
   }
+
+  // A retry lookup finds a cached message only under the side that sent it.
+  const key = { remoteJid: "15559876543@s.whatsapp.net", id: "LEGACY" };
+  assert.ok(await gateway.control({ op: "lookup", key: { ...key, fromMe: false } }));
+  assert.equal(await gateway.control({ op: "lookup", key: { ...key, fromMe: true } }), null);
+  const own = { remoteJid: "15550001@s.whatsapp.net", id: "fixture-send" };
+  assert.ok(await gateway.control({ op: "lookup", key: { ...own, fromMe: true } }));
+  assert.equal(await gateway.control({ op: "lookup", key: { ...own, fromMe: false } }), null);
+
+  // The quote survives even when the quoted message is no longer cached.
+  assert.equal((await gateway.post("/send/buttons", { to: own.remoteJid, text: "Pick", buttons: [{ id: "y", text: "Yes" }],
+    quotedMessageId: "GONE", quotedParticipant: key.remoteJid })).status, 200);
+  const last = (await readFile(path.join(gateway.dir, "sent.jsonl"), "utf8")).trim().split("\n").at(-1);
+  assert.deepEqual(JSON.parse(last).payload.contextInfo, { stanzaId: "GONE", participant: key.remoteJid });
 });
 
 test("rejected direct messages reach SSE clients without sender or text", { timeout: 20000 }, async (t) => {

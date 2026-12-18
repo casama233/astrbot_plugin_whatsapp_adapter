@@ -1291,7 +1291,9 @@ function buildQuotedContext(body) {
 function buildButtonsContent(body) {
   // WhatsApp no longer renders buttonsMessage. Baileys sends these as native
   // flow quick replies.
+  const contextInfo = buildQuotedContext(body);
   return {
+    ...(contextInfo && { contextInfo }),
     replyButtons: {
       body: String(body.text || body.body || "").slice(0, 1024),
       footer: String(body.footer || "").slice(0, 60) || undefined,
@@ -3216,8 +3218,9 @@ const server = createServer(async (req, res) => {
       const options = quotedKey(body) || {};
       const ephemeral = getEphemeralExpiration(body.to);
       if (ephemeral) options.ephemeralExpiration = ephemeral;
-      const result = await socket.sendMessage(body.to, buildButtonsContent(body), options);
-      cacheChatMessage(messageCache, result, maxMessageCacheSize);
+      const sendingSocket = socket;
+      const result = await sendingSocket.sendMessage(body.to, buildButtonsContent(body), options);
+      if (sendingSocket === socket) cacheChatMessage(messageCache, result, maxMessageCacheSize);
       sendJson(res, 200, { ok: true, id: result?.key?.id, key: result?.key });
       return;
     }

@@ -14,11 +14,13 @@ let current = null;
 // channel: emit socket events, change what groupMetadata returns, or change
 // in-memory credentials without a creds.update event.
 if (process.env.WA_TEST_CONTROL === 'ipc' && process.send) {
-  process.on('message', ({ id, op, event, payload, metadata, creds }) => {
+  process.on('message', async ({ id, op, event, payload, metadata, creds, key }) => {
+    let result;
     if (op === 'emit') current?.socket.ev.emit(event, payload);
     else if (op === 'group') groupMetadataReply = metadata;
     else if (op === 'creds') Object.assign(current.auth.creds, creds);
-    process.send({ id, ok: Boolean(current) });
+    else if (op === 'lookup') result = (await current?.getMessage?.(key)) ?? null;
+    process.send({ id, ok: Boolean(current), result });
   });
   process.channel?.unref();
 }
@@ -40,10 +42,10 @@ export default function makeSocket({ auth, getMessage }) {
         ]));
         return { key, message: { conversation: payload.text } };
       }
-      return { key: { id: 'fixture-send', remoteJid: to }, message: payload };
+      return { key: { id: 'fixture-send', remoteJid: to, fromMe: true }, message: payload };
     },
   };
-  current = { socket, auth };
+  current = { socket, auth, getMessage };
   setImmediate(async () => {
     if (process.env.WA_TEST_LOGIN_FLOW === 'qr-pairing') {
       ev.emit('connection.update', { isNewLogin: true });
