@@ -12,10 +12,11 @@
     "test": "node --test gateway/*.test.mjs scripts/*.test.mjs"
   },
   "dependencies": {
-    "@whiskeysockets/baileys": "7.0.0",
+    "@whiskeysockets/baileys": "7.2.4",
     "https-proxy-agent": "^9.1.0",
     "pino": "^10.4",
     "qrcode": "^1.5.4",
-    "qrcode-terminal": "^0.12.0"
+    "qrcode-terminal": "^0.12.0",
+    "sharp": "^0.35.6"
   }
 }

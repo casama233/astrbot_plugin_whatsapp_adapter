@@ -239,6 +239,33 @@ test("inbound events wait for policy, carry group metadata and refresh it after 
   assert.equal((await message("M5")).senderMemberTag, "");
 });
 
+test("buttons go out as quick replies and every reply shape reaches AstrBot", { timeout: 20000 }, async (t) => {
+  const gateway = await startGateway(t);
+  const { events } = await gateway.openEvents();
+  assert.equal((await gateway.post("/config", { dmPolicy: "open", groupPolicy: "disabled", markOnline: false })).status, 200);
+  assert.equal((await gateway.post("/send/buttons", {
+    to: "15550001@s.whatsapp.net", text: "Pick", footer: "", buttons: [{ id: "y", text: "Yes" }, { label: "No" }],
+  })).status, 200);
+  const [line] = (await readFile(path.join(gateway.dir, "sent.jsonl"), "utf8")).trim().split("\n");
+  assert.deepEqual(JSON.parse(line).payload, { replyButtons: {
+    body: "Pick", buttons: [{ id: "y", text: "Yes" }, { id: "btn_1", text: "No" }] } });
+
+  const params = JSON.stringify({ id: "y", display_text: "Yes" });
+  const shapes = {
+    LEGACY: { buttonsResponseMessage: { selectedButtonId: "y", selectedDisplayText: "Yes" } },
+    TEMPLATE: { templateButtonReplyMessage: { selectedId: "y", selectedDisplayText: "Yes" } },
+    FLOW: { interactiveResponseMessage: { nativeFlowResponseMessage: { name: "quick_reply", paramsJson: params } } },
+  };
+  for (const [id, message] of Object.entries(shapes)) {
+    const payload = directMessage(id, "");
+    payload.messages[0].message = message;
+    await gateway.control({ op: "emit", event: "messages.upsert", payload });
+    const event = await gateway.until(() => events.find((e) => e.messageId === id), id);
+    assert.equal(event.text, "Yes", id);
+    assert.deepEqual(event.extras?.buttonResponse, { selectedButtonId: "y", selectedDisplayText: "Yes" }, id);
+  }
+});
+
 test("rejected direct messages reach SSE clients without sender or text", { timeout: 20000 }, async (t) => {
   const gateway = await startGateway(t);
   const { events } = await gateway.openEvents();
