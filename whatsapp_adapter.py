@@ -97,7 +97,7 @@ from .gateway_security import (
     bind_gateway_client as _bind_gateway_client,
     clear_gateway_client_binding as _clear_gateway_client_binding,
 )
-from .gateway_dependencies import gateway_endpoint_owner, is_page_owned
+from .gateway_dependencies import gateway_endpoint_owner, is_page_owned, orphaned_gateway_children
 from .group_name_compat import apply_group_name as _apply_group_name
 from .member_tag_compat import apply_sender_member_tag as _apply_sender_member_tag
 from .whatsapp_multi_instance import (
@@ -2676,7 +2676,9 @@ class WhatsAppPlatformAdapter(Platform):
         comes from a Gateway this plugin does not manage.
         """
         owner = gateway_endpoint_owner(*_ensure_gateway_endpoint(self), include_legacy=True)
-        return owner is not None and owner is not self.gateway_process and is_page_owned(owner)
+        if owner is None:
+            return bool(orphaned_gateway_children(PLUGIN_DIR))
+        return owner is not self.gateway_process and is_page_owned(owner)
 
     def _create_gateway_process(self):
         host, port = _ensure_gateway_endpoint(self)

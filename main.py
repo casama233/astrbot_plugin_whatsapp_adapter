@@ -15,6 +15,7 @@ from astrbot.api.event import AstrMessageEvent, filter
 from astrbot.api.star import Context, Star, register
 from .whatsapp_web import json_response, request
 
+from .gateway_dependencies import gateway_endpoint_owner
 from .gateway_security import bind_gateway_client
 from .gateway_runtime import inspect_gateway_requirements, prepare_staged_plugin
 from .whatsapp_diagnostics import diagnostic_snapshot
@@ -1366,6 +1367,8 @@ class WhatsAppAdapterPlugin(Star):
             if str(getattr(adapter, "_base_url", "")).rstrip("/") != self._base_url:
                 continue
             candidates.append(getattr(adapter, "gateway_process", None))
+        # During a reload the owner may not be listed as an active adapter.
+        candidates.append(gateway_endpoint_owner(self.config["gateway_host"], self.config["gateway_port"]))
         for process in candidates:
             child = getattr(process, "process", None) if process else None
             if child is not None and child.returncode is None:

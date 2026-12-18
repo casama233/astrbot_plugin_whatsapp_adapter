@@ -34,6 +34,8 @@ class Child:
         self.returncode = 0
         self._exited.set()
 
+    terminate = kill = exit
+
 
 def stoppable(process):
     async def stop() -> None:
@@ -58,9 +60,13 @@ class OwnershipCase(unittest.IsolatedAsyncioTestCase):
         self.root = Path(temp.name)
         self.addCleanup(dependencies._STATE.endpoints.clear)
         dependencies._STATE.endpoints.clear()
+        children = patch.object(dependencies._STATE, "children", {})
+        children.start()
+        self.addCleanup(children.stop)
         self.children: list[Child] = []
 
         async def spawn(*_args, **_kwargs):
+            await asyncio.sleep(0)  # let a concurrent start overlap
             self.children.append(Child())
             return self.children[-1]
 
@@ -115,12 +121,37 @@ class GatewayStartOwnershipTests(OwnershipCase):
         await first.start()
         await second.start()
         first.stop.assert_not_awaited()
+        self.assertIs(dependencies.gateway_endpoint_owner(HOST, PORT), first)
+
+    async def test_page_shares_without_a_usable_node_runtime(self) -> None:
+        await self.process(page_owned=False).start()
+        with patch.object(GatewayProcess, "_ensure_node_runtime", AsyncMock(side_effect=WhatsAppGatewayError("no node"))):
+            await self.process(page_owned=True).start()
+        self.assertEqual(len(self.children), 1)
 
     async def test_adapter_replaces_a_gateway_from_an_older_release(self) -> None:
         legacy, adapter = legacy_process(), self.process(page_owned=False)
         await adapter.start()
         legacy.stop.assert_awaited_once()
         self.assertIs(dependencies.gateway_endpoint_owner(HOST, PORT), adapter)
+
+    async def test_adapter_stops_only_children_without_an_owner(self) -> None:
+        orphan, other = Child(), self.process(page_owned=False)
+        other.port = PORT + 1
+        await other.start()
+        dependencies.register_gateway_child(self.root, orphan)
+        await self.process(page_owned=True).start()
+        self.assertIsNone(orphan.returncode)
+        await self.process(page_owned=False).start()
+        self.assertIsNotNone(orphan.returncode)
+        self.assertIsNone(other.process.returncode)
+
+    async def test_orphan_that_ignores_terminate_is_killed(self) -> None:
+        orphan = Child()
+        orphan.terminate = Mock(side_effect=asyncio.TimeoutError)
+        dependencies.register_gateway_child(self.root, orphan)
+        await dependencies.stop_orphaned_gateways(self.root)
+        self.assertIsNotNone(orphan.returncode)
 
     async def test_exited_owner_and_other_endpoints_do_not_count(self) -> None:
         page = self.process(page_owned=True)
@@ -182,12 +213,39 @@ class AdapterRecoveryTests(OwnershipCase):
         await self.assert_recovers(True)
         legacy.process.exit()
 
+    async def test_401_from_an_orphaned_gateway_is_recovered(self) -> None:
+        orphan = Child()
+        dependencies.register_gateway_child(self.module.PLUGIN_DIR, orphan)
+        await self.assert_recovers(True)
+        orphan.exit()
+
     async def test_401_from_an_unmanaged_gateway_still_fails(self) -> None:
         await self.assert_recovers(False)
 
     async def test_401_from_another_adapter_still_fails(self) -> None:
         await self.process(page_owned=False).start()
         await self.assert_recovers(False)
+
+
+class PageBindingTests(unittest.TestCase):
+    def test_page_binds_to_an_owner_that_is_not_an_active_adapter(self) -> None:
+        tree = ast.parse((ROOT / "main.py").read_text(encoding="utf-8"))
+        unit = ast.parse("from __future__ import annotations\n")
+        unit.body += [node for node in ast.walk(tree)
+                      if isinstance(node, ast.FunctionDef) and node.name == "_bind_page_client_to_managed_gateway"]
+        owner = SimpleNamespace(process=SimpleNamespace(returncode=None))
+        lookup, bind = Mock(return_value=owner), Mock()
+        env = {"__package__": "binding_fixture", "gateway_endpoint_owner": lookup, "bind_gateway_client": bind}
+        exec(compile(unit, str(ROOT / "main.py"), "exec"), env)
+        adapters = types.ModuleType("binding_fixture.whatsapp_adapter")
+        adapters.get_active_whatsapp_adapters = lambda: []
+        page = SimpleNamespace(page_gateway_process=None, page_client=object(), _base_url=f"http://{HOST}:{PORT}",
+                               config={"gateway_host": HOST, "gateway_port": PORT})
+        with patch.dict(sys.modules, {"binding_fixture": types.ModuleType("binding_fixture"),
+                                      "binding_fixture.whatsapp_adapter": adapters}):
+            self.assertIs(env["_bind_page_client_to_managed_gateway"](page), owner)
+        lookup.assert_called_once_with(HOST, PORT)
+        bind.assert_called_once_with(page.page_client, owner)
 
 
 class UnloadedPageTests(unittest.IsolatedAsyncioTestCase):
@@ -234,9 +292,17 @@ class UnloadedPageTests(unittest.IsolatedAsyncioTestCase):
         self.factory.assert_not_called()
 
     async def test_unload_during_the_start_stops_the_new_gateway(self) -> None:
-        self.process.start.side_effect = self.page.terminate
+        async def stop() -> None:
+            self.process.process = None
+
+        async def start() -> None:
+            await self.page.terminate()  # nothing to stop yet
+            self.process.process = Child()
+
+        self.process.stop.side_effect = stop
+        self.process.start.side_effect = start
         await self.assert_unavailable()
-        self.assertGreaterEqual(self.process.stop.await_count, 1)
+        self.assertIsNone(self.process.process)
         self.factory.assert_called_once()
         self.assertTrue(self.factory.call_args.kwargs["page_owned"])
 

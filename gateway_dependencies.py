@@ -56,7 +56,9 @@ def _is_live(process: Any) -> bool:
 
 def claim_gateway_endpoint(process: Any) -> None:
     """Record which managed Gateway serves an endpoint, across hot reloads."""
-    _STATE.endpoints[_endpoint(process.host, process.port)] = process
+    # A second Gateway on a served endpoint exits as a duplicate.
+    if gateway_endpoint_owner(process.host, process.port) is None:
+        _STATE.endpoints[_endpoint(process.host, process.port)] = process
 
 
 def gateway_endpoint_owner(host: str, port: int, *, include_legacy: bool = False) -> Any | None:
@@ -84,6 +86,32 @@ def is_page_owned(process: Any) -> bool:
     process from a release without the marker belongs to the management page.
     """
     return bool(getattr(process, "page_owned", True))
+
+
+def orphaned_gateway_children(project_dir: Path) -> list[Any]:
+    """Return live Gateway children whose GatewayProcess no longer exists.
+
+    An unloaded plugin instance can be collected while its child still runs.
+    The credential is gone with it, so nothing can use or stop that Gateway.
+    """
+    live = [p for p in _STATE.children.get(str(project_dir.resolve()), []) if p.returncode is None]
+    if not live:
+        return []
+    owned = {id(getattr(value, "process", None)) for value in _gateway_processes()}
+    return [child for child in live if id(child) not in owned]
+
+
+async def stop_orphaned_gateways(project_dir: Path) -> None:
+    for child in orphaned_gateway_children(project_dir):
+        for stop in (child.terminate, child.kill):
+            try:
+                stop()
+                await asyncio.wait_for(child.wait(), timeout=10)
+                break
+            except ProcessLookupError:
+                break
+            except asyncio.TimeoutError:
+                continue
 
 
 def _gateway_processes() -> list[Any]:
