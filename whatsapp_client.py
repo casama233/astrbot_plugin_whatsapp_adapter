@@ -19,11 +19,17 @@ class WhatsAppGatewayError(RuntimeError):
 
 try:
     from . import gateway_security, gateway_stability
-    from .gateway_dependencies import dependencies_current, project_start_lock, register_gateway_child
+    from .gateway_dependencies import (
+        claim_gateway_endpoint, dependencies_current, gateway_endpoint_owner, is_page_owned,
+        project_start_lock, register_gateway_child,
+    )
     from .gateway_stability import prepare_node_dependencies, probe_node_runtime
 except ImportError:  # Standalone regression tests and developer tooling.
     import gateway_security, gateway_stability
-    from gateway_dependencies import dependencies_current, project_start_lock, register_gateway_child
+    from gateway_dependencies import (
+        claim_gateway_endpoint, dependencies_current, gateway_endpoint_owner, is_page_owned,
+        project_start_lock, register_gateway_child,
+    )
     from gateway_stability import prepare_node_dependencies, probe_node_runtime
 
 
@@ -384,7 +390,12 @@ class GatewayProcess:
         auth_dir: Path,
         log_level: str,
         data_dir: Path | None = None,
+        *,
+        page_owned: bool = False,
     ) -> None:
+        # The management page may open a Gateway before an adapter does. Only one
+        # can hold the endpoint, so the adapter's takes precedence.
+        self.page_owned = page_owned
         self.node_executable = node_executable
         self.script_path = script_path
         self.host = host
@@ -405,6 +416,12 @@ class GatewayProcess:
             return
         await self._ensure_node_runtime()
         await self._ensure_node_dependencies()
+        owner = gateway_endpoint_owner(self.host, self.port, include_legacy=True)
+        if owner is not None and owner is not self:
+            if self.page_owned:
+                return  # The caller shares the Gateway that is already running.
+            if is_page_owned(owner):
+                await owner.stop()
         self.auth_dir.mkdir(parents=True, exist_ok=True)
         self.data_dir.mkdir(parents=True, exist_ok=True)
         env = os.environ.copy()
@@ -442,6 +459,7 @@ class GatewayProcess:
         )
 
         register_gateway_child(self.script_path.parent.parent, self.process)
+        claim_gateway_endpoint(self)
         gateway_security.register_gateway_token(self)
 
     async def _ensure_node_runtime(self) -> None:

@@ -28,6 +28,10 @@ if not hasattr(_STATE, "children"):
     _STATE.children = {}
     _STATE.locks = {}
     _STATE.legacy_adopted = False
+# Added later than the attributes above: the module object may come from an
+# older plugin generation that is still loaded.
+if not hasattr(_STATE, "endpoints"):
+    _STATE.endpoints = {}
 
 
 def project_start_lock(project_dir: Path) -> asyncio.Lock:
@@ -41,15 +45,62 @@ def register_gateway_child(project_dir: Path, child: Any) -> None:
     _STATE.children[key].append(child)
 
 
+def _endpoint(host: str, port: int) -> tuple[str, int]:
+    return (str(host).strip("[]").lower(), int(port))
+
+
+def _is_live(process: Any) -> bool:
+    child = getattr(process, "process", None)
+    return child is not None and child.returncode is None
+
+
+def claim_gateway_endpoint(process: Any) -> None:
+    """Record which managed Gateway serves an endpoint, across hot reloads."""
+    _STATE.endpoints[_endpoint(process.host, process.port)] = process
+
+
+def gateway_endpoint_owner(host: str, port: int, *, include_legacy: bool = False) -> Any | None:
+    """Return the live managed Gateway process that serves an endpoint, if any."""
+    key = _endpoint(host, port)
+    owner = _STATE.endpoints.get(key)
+    if owner is not None and _is_live(owner):
+        return owner
+    _STATE.endpoints.pop(key, None)
+    if not include_legacy:
+        return None
+    # Releases before this registry never claimed their endpoint.
+    return next(
+        (value for value in _gateway_processes()
+         if not hasattr(value, "page_owned") and _is_live(value)
+         and _endpoint(value.host, value.port) == key),
+        None,
+    )
+
+
+def is_page_owned(process: Any) -> bool:
+    """Tell whether an adapter may replace this Gateway.
+
+    An adapter stops its own Gateway before it starts another one, so a live
+    process from a release without the marker belongs to the management page.
+    """
+    return bool(getattr(process, "page_owned", True))
+
+
+def _gateway_processes() -> list[Any]:
+    """Find this plugin's GatewayProcess instances of every loaded generation."""
+    return [
+        value for value in gc.get_objects()
+        if type(value).__name__ == "GatewayProcess"
+        and type(value).__module__.endswith("whatsapp_client")
+    ]
+
+
 def _adopt_legacy_children() -> None:
     if _STATE.legacy_adopted:
         return
     # One-time migration for live GatewayProcess instances created before the
     # ownership registry existed. Inspect only this plugin's concrete class.
-    for value in gc.get_objects():
-        kind = type(value)
-        if kind.__name__ != "GatewayProcess" or not kind.__module__.endswith("whatsapp_client"):
-            continue
+    for value in _gateway_processes():
         attributes = vars(value)
         child = attributes.get("process")
         script = attributes.get("script_path")

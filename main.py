@@ -99,6 +99,7 @@ class WhatsAppAdapterPlugin(Star):
         self._sync_runtime_policy()
         self.page_client = WhatsAppGatewayClient(self._base_url)
         self.page_gateway_process: GatewayProcess | None = None
+        self._unloaded = False
         self._runtime_lock = asyncio.Lock()
         self._page_gateway_lock = asyncio.Lock()
         self._update_lock = asyncio.Lock()
@@ -1373,6 +1374,8 @@ class WhatsAppAdapterPlugin(Star):
         return None
 
     async def _ensure_page_gateway_unlocked(self) -> None:
+        if getattr(self, "_unloaded", False):
+            raise WhatsAppGatewayError("WhatsApp 插件已卸载或正在重载", status_code=503)
         self._bind_page_client_to_managed_gateway()
         await self.page_client.start()
         try:
@@ -1395,6 +1398,8 @@ class WhatsAppAdapterPlugin(Star):
         managed_gateway = self._bind_page_client_to_managed_gateway()
         if managed_gateway is not None and managed_gateway is not self.page_gateway_process:
             return
+        if getattr(self, "_unloaded", False):
+            raise WhatsAppGatewayError("WhatsApp 插件已卸载或正在重载", status_code=503)
         if not self.config.get("auto_start_gateway", True):
             logger.info("WhatsApp 管理页自动启动已关闭，Gateway 需外部运行于 %s", self._base_url)
             return
@@ -1411,10 +1416,15 @@ class WhatsAppAdapterPlugin(Star):
             auth_dir=self._auth_dir(),
             log_level=str(self.config["log_level"]),
             data_dir=self._data_dir(),
+            page_owned=True,
         )
         bind_gateway_client(self.page_client, self.page_gateway_process)
         logger.info("正在启动 WhatsApp Gateway（管理页）: %s", self._base_url)
         await self.page_gateway_process.start()
+        if getattr(self, "_unloaded", False):
+            # terminate() ran while the process was starting and could not stop it.
+            await self.page_gateway_process.stop()
+            raise WhatsAppGatewayError("WhatsApp 插件已卸载或正在重载", status_code=503)
         # 輪詢 Gateway 健康狀態，最長等待 30 秒
         health_client = WhatsAppGatewayClient(self._base_url, timeout=5.0)
         bind_gateway_client(health_client, self.page_gateway_process)
@@ -1431,6 +1441,12 @@ class WhatsAppAdapterPlugin(Star):
                     break
                 except Exception as exc:
                     last_error = exc
+                    if getattr(self, "_unloaded", False):
+                        raise
+                    # An adapter may have taken the endpoint over meanwhile.
+                    managed_gateway = self._bind_page_client_to_managed_gateway()
+                    if managed_gateway is not None:
+                        bind_gateway_client(health_client, managed_gateway)
                     await asyncio.sleep(1)
             else:
                 logger.warning("WhatsApp Gateway 健康检查未通过: %s", last_error)
@@ -1557,6 +1573,7 @@ class WhatsAppAdapterPlugin(Star):
 
     async def initialize(self) -> None:
         await super().initialize()
+        self._unloaded = False
         self._adopt_legacy_platform_gateway_defaults()
         self._sync_runtime_policy()
         self.page_client.update_base_url(self._base_url)
@@ -1638,6 +1655,9 @@ class WhatsAppAdapterPlugin(Star):
 
     async def terminate(self):
         logger.info("正在终止 WhatsApp 适配器插件（适配器由 PlatformManager 管理，保持存活）")
+        # A management request may still be running on this instance. It must not
+        # open a Gateway that nobody stops.
+        self._unloaded = True
         await self.page_client.close()
         if self.page_gateway_process:
             await self.page_gateway_process.stop()

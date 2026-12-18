@@ -97,6 +97,7 @@ from .gateway_security import (
     bind_gateway_client as _bind_gateway_client,
     clear_gateway_client_binding as _clear_gateway_client_binding,
 )
+from .gateway_dependencies import gateway_endpoint_owner, is_page_owned
 from .group_name_compat import apply_group_name as _apply_group_name
 from .member_tag_compat import apply_sender_member_tag as _apply_sender_member_tag
 from .whatsapp_multi_instance import (
@@ -2591,7 +2592,7 @@ class WhatsAppPlatformAdapter(Platform):
                         logger.info("WhatsApp Gateway 配置已完成")
                         return
                 except WhatsAppGatewayError as exc:
-                    if exc.status_code == 401:
+                    if exc.status_code == 401 and not self._page_gateway_holds_endpoint():
                         raise
                     needs_restart = True
                 except Exception:
@@ -2628,7 +2629,7 @@ class WhatsAppPlatformAdapter(Platform):
                             await self.client.health()
                             logger.debug("WhatsApp Gateway 已就绪")
                         except WhatsAppGatewayError as exc:
-                            if exc.status_code == 401:
+                            if exc.status_code == 401 and not self._page_gateway_holds_endpoint():
                                 raise
                             force_restart = True
                         except Exception:
@@ -2667,6 +2668,15 @@ class WhatsAppPlatformAdapter(Platform):
             except Exception:
                 self._recover_bind_race()
                 raise
+
+    def _page_gateway_holds_endpoint(self) -> bool:
+        """A 401 is recoverable when the management page's Gateway answered it.
+
+        Starting this adapter's own Gateway replaces that one. Any other 401
+        comes from a Gateway this plugin does not manage.
+        """
+        owner = gateway_endpoint_owner(*_ensure_gateway_endpoint(self), include_legacy=True)
+        return owner is not None and owner is not self.gateway_process and is_page_owned(owner)
 
     def _create_gateway_process(self):
         host, port = _ensure_gateway_endpoint(self)
