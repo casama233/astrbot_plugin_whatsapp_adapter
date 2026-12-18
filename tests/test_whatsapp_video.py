@@ -77,16 +77,19 @@ class InlineVideoTestBase(unittest.IsolatedAsyncioTestCase):
 
     def install_spawns(self, *, duration="1.5", probe_returncode=0, encode_bytes=1024,
                        encode_returncode=0, spawn_error=None, probe_stdout=b"",
-                       video="h264", audio="aac", pix_fmt="yuv420p") -> None:
+                       video="h264", audio="aac", pix_fmt="yuv420p", streams=None,
+                       missing=()) -> None:
         async def spawn(*argv, **kwargs):
             self.spawns.append(argv)
             if spawn_error is not None:
                 raise spawn_error
+            if argv[0] in missing:
+                raise FileNotFoundError(argv[0])
             if argv[0] == "ffprobe":
                 stdout = probe_stdout or json.dumps({
-                    "streams": [
-                        {"codec_type": "video", "codec_name": video, "pix_fmt": pix_fmt},
-                        *([{"codec_type": "audio", "codec_name": audio}] if audio else []),
+                    "streams": streams or [
+                        {"index": 0, "codec_type": "video", "codec_name": video, "pix_fmt": pix_fmt},
+                        *([{"index": 1, "codec_type": "audio", "codec_name": audio}] if audio else []),
                     ],
                     "format": {"duration": duration},
                 }).encode()
@@ -189,13 +192,80 @@ class InlineVideoTests(InlineVideoTestBase):
                     self.assertEqual(prepared, str(source))
             self.assertEqual([argv[0] for argv in self.spawns], ["ffprobe"])
 
-    async def test_missing_ffmpeg_stays_quiet_for_ordinary_videos(self):
+    async def test_missing_ffprobe_stays_quiet_for_ordinary_videos(self):
         with tempfile.TemporaryDirectory() as directory:
             source = self.make_source(directory, size=64)
-            self.install_spawns(spawn_error=FileNotFoundError("ffprobe"))
+            self.install_spawns(missing=("ffprobe",))
             with self.assertNoLogs(level=logging.WARNING):
                 async with whatsapp_video.inline_video(str(source)) as prepared:
                     self.assertEqual(prepared, str(source))
+
+    async def test_missing_ffmpeg_is_reported_when_a_copy_is_needed(self):
+        with tempfile.TemporaryDirectory() as directory:
+            source = self.make_source(directory, size=64)
+            self.install_spawns(video="vp9", missing=("ffmpeg",))
+            with self.assertLogs(level=logging.WARNING):
+                async with whatsapp_video.inline_video(str(source)) as prepared:
+                    self.assertEqual(prepared, str(source))
+            self.assertEqual([argv[0] for argv in self.spawns], ["ffprobe", "ffmpeg"])
+
+    async def test_copy_is_written_to_the_temp_directory_the_gateway_accepts(self):
+        with tempfile.TemporaryDirectory() as directory:
+            source = self.make_source(directory, size=64)
+            accepted = Path(directory) / "data" / "temp"
+            paths = types.ModuleType("astrbot.core.utils.astrbot_path")
+            paths.get_astrbot_temp_path = lambda: str(accepted)
+            self.install_spawns(video="vp9")
+            with patch.dict(sys.modules, {
+                "astrbot.core": types.ModuleType("astrbot.core"),
+                "astrbot.core.utils": types.ModuleType("astrbot.core.utils"),
+                "astrbot.core.utils.astrbot_path": paths,
+            }):
+                async with whatsapp_video.inline_video(str(source)) as prepared:
+                    self.assertIn(accepted, Path(prepared).parents)
+            self.assertEqual(list(accepted.iterdir()), [])
+
+    async def test_unusable_temp_directory_falls_back(self):
+        with tempfile.TemporaryDirectory() as directory:
+            source = self.make_source(directory, size=64)
+            self.install_spawns(video="vp9")
+            with patch.object(whatsapp_video, "_temp_root", side_effect=PermissionError):
+                with self.assertLogs(level=logging.WARNING):
+                    async with whatsapp_video.inline_video(str(source)) as prepared:
+                        self.assertEqual(prepared, str(source))
+
+    async def test_cover_art_is_not_mistaken_for_the_video(self):
+        cover = {"index": 0, "codec_type": "video", "codec_name": "mjpeg",
+                 "pix_fmt": "yuvj444p", "disposition": {"attached_pic": 1}}
+        for codec, encoded in (("h264", False), ("vp9", True)):
+            with self.subTest(codec=codec), tempfile.TemporaryDirectory() as directory:
+                self.spawns.clear()
+                source = self.make_source(directory, size=64)
+                self.install_spawns(streams=[cover, {
+                    "index": 2, "codec_type": "video", "codec_name": codec,
+                    "pix_fmt": "yuv420p", "disposition": {"attached_pic": 0}}])
+                async with whatsapp_video.inline_video(str(source)) as prepared:
+                    self.assertEqual(prepared != str(source), encoded)
+                if encoded:
+                    self.assertIn("0:2", self.spawns[1])
+
+    async def test_unplayable_extra_audio_track_is_converted(self):
+        with tempfile.TemporaryDirectory() as directory:
+            source = self.make_source(directory, size=64)
+            self.install_spawns(streams=[
+                {"index": 0, "codec_type": "video", "codec_name": "h264", "pix_fmt": "yuv420p"},
+                {"index": 1, "codec_type": "audio", "codec_name": "aac"},
+                {"index": 2, "codec_type": "audio", "codec_name": "opus"},
+            ])
+            async with whatsapp_video.inline_video(str(source)) as prepared:
+                self.assertNotEqual(prepared, str(source))
+
+    async def test_long_small_video_is_still_converted(self):
+        with tempfile.TemporaryDirectory() as directory:
+            source = self.make_source(directory, size=64)
+            self.install_spawns(video="vp9", duration="1000000")
+            async with whatsapp_video.inline_video(str(source)) as prepared:
+                self.assertNotEqual(prepared, str(source))
 
     async def test_failed_probe_falls_back(self):
         with tempfile.TemporaryDirectory() as directory:

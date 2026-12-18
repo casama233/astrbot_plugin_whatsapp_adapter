@@ -16,6 +16,7 @@ from astrbot import logger
 # transcode budget leaves room for audio and MP4 overhead under that limit.
 INLINE_VIDEO_SIZE_LIMIT = 100 * 1024**2
 INLINE_VIDEO_BITRATE_BUDGET = 94 * 1024**2
+MINIMUM_VIDEO_BITRATE = 100000
 # WhatsApp only plays H.264 video with AAC audio. It accepts an upload in any
 # codec, but the phone then reports that the file is no longer available.
 PLAYABLE_PIXEL_FORMATS = {"yuv420p", "yuvj420p"}
@@ -40,16 +41,68 @@ def _local_path(source: str, parsed) -> Path | None:
     return Path(source)
 
 
-def _playable(streams: list[dict]) -> bool:
-    """Tell whether WhatsApp phones can play the probed streams unchanged."""
-    video = next((item for item in streams if item.get("codec_type") == "video"), None)
-    audio = next((item for item in streams if item.get("codec_type") == "audio"), None)
-    if video is None:
+def _temp_root() -> str | None:
+    """Return AstrBot's temp directory, which the Gateway always accepts media from.
+
+    The Gateway refuses files elsewhere, so the system temp directory is only a
+    fallback for AstrBot versions without this helper.
+    """
+    try:
+        from astrbot.core.utils.astrbot_path import get_astrbot_temp_path
+    except ImportError:
+        return None
+    root = Path(get_astrbot_temp_path())
+    root.mkdir(parents=True, exist_ok=True)
+    return str(root)
+
+
+async def _probe(path: Path) -> dict:
+    """Read the duration and the streams of a local video."""
+    process = None
+    try:
+        process = await asyncio.create_subprocess_exec(
+            "ffprobe",
+            "-v",
+            "error",
+            "-show_entries",
+            "format=duration:stream=index,codec_type,codec_name,pix_fmt"
+            ":stream_disposition=attached_pic",
+            "-of",
+            "json",
+            str(path),
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.DEVNULL,
+        )
+        raw, _ = await asyncio.wait_for(process.communicate(), 30)
+    finally:
+        await _reap(process)
+    if process.returncode:
+        raise ValueError("video probe failed")
+    return json.loads(raw)
+
+
+def _video_streams(streams: list[dict]) -> list[dict]:
+    """Return the moving-picture streams, leaving out embedded cover art."""
+    videos = [
+        item
+        for item in streams
+        if item.get("codec_type") == "video"
+        and not (item.get("disposition") or {}).get("attached_pic")
+    ]
+    if not videos:
         raise ValueError("no video stream")
-    return (
-        video.get("codec_name") == "h264"
-        and video.get("pix_fmt") in PLAYABLE_PIXEL_FORMATS
-        and (audio is None or audio.get("codec_name") == "aac")
+    return videos
+
+
+def _playable(streams: list[dict]) -> bool:
+    """Tell whether WhatsApp phones can play every probed stream unchanged."""
+    return all(
+        item.get("codec_name") == "h264" and item.get("pix_fmt") in PLAYABLE_PIXEL_FORMATS
+        for item in _video_streams(streams)
+    ) and all(
+        item.get("codec_name") == "aac"
+        for item in streams
+        if item.get("codec_type") == "audio"
     )
 
 
@@ -60,15 +113,18 @@ async def _reap(process) -> None:
         await process.wait()
 
 
-async def _encode(path: Path, output: Path, seconds, oversized: bool) -> None:
+async def _encode(path: Path, output: Path, probed: dict, oversized: bool) -> None:
     """Write an H.264/AAC copy of ``path`` that fits the inline limit."""
-    duration = float(seconds)
+    stream = _video_streams(probed["streams"])[0]["index"]
+    duration = float(probed["format"]["duration"])
     if duration <= 0:
         raise ValueError("invalid video duration")
     # Capped bitrate avoids an extra analysis pass.
     bitrate = int(INLINE_VIDEO_BITRATE_BUDGET * 8 / duration) - 128000
-    if bitrate < 100000:
-        raise ValueError("video too long for an inline copy")
+    if bitrate < MINIMUM_VIDEO_BITRATE:
+        if oversized:
+            raise ValueError("video too long for an inline copy")
+        bitrate = MINIMUM_VIDEO_BITRATE
     # Only an oversized source should fill the size budget. A small one keeps
     # its quality instead, at up to 720p like WhatsApp's own HD setting, so that
     # changing the codec neither inflates it nor holds the reply up.
@@ -88,7 +144,7 @@ async def _encode(path: Path, output: Path, seconds, oversized: bool) -> None:
         "-i",
         str(path),
         "-map",
-        "0:v:0",
+        f"0:{stream}",
         "-vf",
         f"{scale},format=yuv420p",
         "-c:v",
@@ -149,41 +205,32 @@ async def inline_video(source: str):
     ):
         yield source
         return
-    oversized = path.stat().st_size > INLINE_VIDEO_SIZE_LIMIT
-
-    with tempfile.TemporaryDirectory(prefix="astrbot-wa-video-") as temporary:
-        output = Path(temporary) / "video.mp4"
-        process = None
-        prepared = source
+    prepared = source
+    temporary = None
+    # ffmpeg is optional, so a missing ffprobe must not warn about every
+    # ordinary video. Warn once it is known that the video needs a copy.
+    needed = False
+    try:
         try:
-            process = await asyncio.create_subprocess_exec(
-                "ffprobe",
-                "-v",
-                "error",
-                "-show_entries",
-                "format=duration:stream=codec_type,codec_name,pix_fmt",
-                "-of",
-                "json",
-                str(path),
-                stdout=asyncio.subprocess.PIPE,
-                stderr=asyncio.subprocess.DEVNULL,
-            )
-            raw, _ = await asyncio.wait_for(process.communicate(), 30)
-            if process.returncode:
-                raise ValueError("video duration unavailable")
-            probed = json.loads(raw)
-            if oversized or not _playable(probed["streams"]):
-                await _encode(path, output, probed["format"]["duration"], oversized)
+            oversized = needed = path.stat().st_size > INLINE_VIDEO_SIZE_LIMIT
+            probed = await _probe(path)
+            needed = oversized or not _playable(probed["streams"])
+            if needed:
+                temporary = tempfile.TemporaryDirectory(
+                    prefix="astrbot-wa-video-", dir=_temp_root(), ignore_cleanup_errors=True
+                )
+                output = Path(temporary.name) / "video.mp4"
+                await _encode(path, output, probed, oversized)
                 prepared = str(output)
         except (OSError, ValueError, KeyError, asyncio.TimeoutError) as exc:
-            # ffmpeg is optional: without it, do not warn about every ordinary video.
-            if oversized or not isinstance(exc, FileNotFoundError):
+            if needed or not isinstance(exc, FileNotFoundError):
                 logger.warning(
                     "WhatsApp inline video preparation failed: %s", type(exc).__name__
                 )
-        finally:
-            await _reap(process)
         yield prepared
+    finally:
+        if temporary is not None:
+            temporary.cleanup()
 
 
 async def send_inline_video(client, target, source, caption, **kwargs):
