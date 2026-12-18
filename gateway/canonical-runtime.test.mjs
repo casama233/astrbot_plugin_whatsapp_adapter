@@ -70,7 +70,7 @@ test('canonical Gateway authenticates, preserves media policy, sends through the
     }
     assert.equal(health.ready, true, logs);
     assert.deepEqual(JSON.parse(await readFile(path.join(directory, 'retried.jsonl'), 'utf8')), {
-      retryText: 'fixture', wrongChat: null,
+      retryText: 'fixture', wrongChat: null, notOurs: null,
     });
     const media = path.join(directory, 'report.txt');
     await writeFile(media, 'synthetic report');

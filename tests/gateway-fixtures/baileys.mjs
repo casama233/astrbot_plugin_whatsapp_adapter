@@ -17,11 +17,13 @@ let current = null;
 // channel: emit socket events, change what groupMetadata returns, or change
 // in-memory credentials without a creds.update event.
 if (process.env.WA_TEST_CONTROL === 'ipc' && process.send) {
-  process.on('message', ({ id, op, event, payload, metadata, creds }) => {
+  process.on('message', async ({ id, op, event, payload, metadata, creds, key }) => {
+    let result;
     if (op === 'emit') current?.socket.ev.emit(event, payload);
     else if (op === 'group') groupMetadataReply = metadata;
     else if (op === 'creds') Object.assign(current.auth.creds, creds);
-    process.send({ id, ok: Boolean(current) });
+    else if (op === 'lookup') result = (await current?.getMessage?.(key)) ?? null;
+    process.send({ id, ok: Boolean(current), result });
   });
   process.channel?.unref();
 }
@@ -43,17 +45,17 @@ export default function makeSocket({ auth, getMessage }) {
         ]));
         return { key, message: { conversation: payload.text } };
       }
-      return { key: { id: 'fixture-send', remoteJid: to }, message: payload };
+      return { key: { id: 'fixture-send', remoteJid: to, fromMe: true }, message: payload };
     },
   };
-  current = { socket, auth };
+  current = { socket, auth, getMessage };
   setImmediate(async () => {
     if (hold) return;
     if (process.env.WA_TEST_LOGIN_FLOW === 'qr-pairing') {
       ev.emit('connection.update', { isNewLogin: true });
     } else if (process.env.WA_TEST_LOGIN_FLOW?.startsWith('qr-expiry')) {
       if (process.env.WA_TEST_LOGIN_FLOW === 'qr-expiry-save-error' && instance === 1) {
-        await mkdir(path.join(process.env.WA_AUTH_DIR, 'creds.json'));
+        await mkdir(path.join(process.env.WA_AUTH_DIR, 'creds.json.tmp'));
         ev.emit('creds.update', {});
       }
       ev.emit('connection.update', { qr: `fixture-qr-${instance}` });
@@ -73,9 +75,11 @@ export default function makeSocket({ auth, getMessage }) {
       if (process.env.WA_TEST_RETRY_LOG && instance > 1) {
         const prior = await getMessage?.(deliveryKey);
         const wrongChat = await getMessage?.({ ...deliveryKey, remoteJid: '15550002@s.whatsapp.net' });
+        const notOurs = await getMessage?.({ ...deliveryKey, fromMe: false });
         await appendFile(process.env.WA_TEST_RETRY_LOG, JSON.stringify({
           retryText: prior?.conversation ?? null,
           wrongChat: wrongChat?.conversation ?? null,
+          notOurs: notOurs?.conversation ?? null,
         }) + '\n');
       }
       ev.emit('connection.update', { connection: 'open' });

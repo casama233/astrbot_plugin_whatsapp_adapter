@@ -169,7 +169,7 @@ test("failed auth persistence blocks reload, then retries the same credentials a
   const health = await gateway.request("/health");
   assert.equal(health.status, 503);
   assert.equal(health.body.status, "error");
-  await rm(path.join(gateway.dir, "auth/creds.json"), { recursive: true });
+  await rm(path.join(gateway.dir, "auth/creds.json.tmp"), { recursive: true });
   assert.equal((await gateway.request("/restart", "POST")).status, 200);
   const after = await gateway.until((s) => s.status === "qr_pending" && s.hasQr);
   assert.equal(after.sessionId, before.sessionId);

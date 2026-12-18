@@ -11,6 +11,7 @@ import makeWASocket, {
   DisconnectReason,
   downloadMediaMessage,
   generateWAMessageFromContent,
+  getInteractiveResponse,
   proto,
   useMultiFileAuthState,
 } from "@whiskeysockets/baileys";
@@ -1161,6 +1162,16 @@ async function refreshAndRetryAllowedMessage(chatJid, senderJid, item) {
   return allowedMessageResult(chatJid, senderJid, item);
 }
 
+// A tapped button arrives in one of three shapes, depending on the client.
+function buttonReplyFromMessage(message) {
+  const reply = getInteractiveResponse(message);
+  if (!reply || !["buttons", "template", "native_flow"].includes(reply.type)) return null;
+  return {
+    selectedButtonId: String(reply.id || ""),
+    selectedDisplayText: String(reply.text || reply.params?.display_text || ""),
+  };
+}
+
 function textFromMessage(message) {
   message = normalizeMessagePayload(message);
   if (!message) return "";
@@ -1169,7 +1180,8 @@ function textFromMessage(message) {
   if (message.imageMessage?.caption) return message.imageMessage.caption;
   if (message.videoMessage?.caption) return message.videoMessage.caption;
   if (message.documentMessage?.caption) return message.documentMessage.caption;
-  if (message.buttonsResponseMessage?.selectedDisplayText) return message.buttonsResponseMessage.selectedDisplayText;
+  const buttonReply = buttonReplyFromMessage(message);
+  if (buttonReply?.selectedDisplayText) return buttonReply.selectedDisplayText;
   if (message.listResponseMessage?.title) return message.listResponseMessage.title;
   if (message.locationMessage) {
     const lat = message.locationMessage.degreesLatitude || 0;
@@ -1245,12 +1257,8 @@ function extrasFromMessage(message) {
       text: message.reactionMessage.text || "",
     };
   }
-  if (message.buttonsResponseMessage) {
-    extras.buttonResponse = {
-      selectedButtonId: message.buttonsResponseMessage.selectedButtonId || "",
-      selectedDisplayText: message.buttonsResponseMessage.selectedDisplayText || "",
-    };
-  }
+  const buttonReply = buttonReplyFromMessage(message);
+  if (buttonReply) extras.buttonResponse = buttonReply;
   if (message.listResponseMessage) {
     extras.listResponse = {
       title: message.listResponseMessage.title || "",
@@ -1287,20 +1295,20 @@ function buildQuotedContext(body) {
 }
 
 function buildButtonsContent(body) {
-  const buttons = (body.buttons || []).slice(0, 3).map((btn, index) => ({
-    buttonId: String(btn.id || `btn_${index}`),
-    buttonText: { displayText: String(btn.text || btn.label || `Option ${index + 1}`).slice(0, 20) },
-    type: proto.Message.ButtonsMessage.Button.Type.RESPONSE,
-  }));
-  const buttonsMessage = {
-    contentText: String(body.text || body.body || "").slice(0, 1024),
-    footerText: String(body.footer || "").slice(0, 60),
-    headerType: proto.Message.ButtonsMessage.HeaderType.EMPTY,
-    buttons,
-  };
+  // WhatsApp no longer renders buttonsMessage. Baileys sends these as native
+  // flow quick replies.
   const contextInfo = buildQuotedContext(body);
-  if (contextInfo) buttonsMessage.contextInfo = contextInfo;
-  return { buttonsMessage };
+  return {
+    ...(contextInfo && { contextInfo }),
+    replyButtons: {
+      body: String(body.text || body.body || "").slice(0, 1024),
+      footer: String(body.footer || "").slice(0, 60) || undefined,
+      buttons: (body.buttons || []).slice(0, 3).map((btn, index) => ({
+        id: String(btn.id || `btn_${index}`),
+        text: String(btn.text || btn.label || `Option ${index + 1}`).slice(0, 20),
+      })),
+    },
+  };
 }
 
 function buildListContent(body) {
@@ -2296,8 +2304,13 @@ async function startSocket(opts = {}) {
     syncFullHistory: false,
     getMessage: async (key) => {
       if (generation !== socketGeneration) return undefined;
-      return outgoingRetryMessage(outgoingStore, key, (chat) => runtimeIdentities.aliases(chat))
-        || findChatMessage(messageCache, key?.remoteJid, key?.id)?.message;
+      if (key?.fromMe !== false) {
+        const outgoing = outgoingRetryMessage(outgoingStore, key, (chat) => runtimeIdentities.aliases(chat));
+        if (outgoing) return outgoing;
+      }
+      // Baileys must not mistake a received message for one of ours.
+      const cached = findChatMessage(messageCache, key?.remoteJid, key?.id);
+      return Boolean(cached?.key?.fromMe) === Boolean(key?.fromMe) ? cached?.message : undefined;
     },
     ...whatsappProxySocketOptions,
   });
@@ -3232,8 +3245,13 @@ const server = createServer(async (req, res) => {
         sendJson(res, 400, { error: "buttons array is required" });
         return;
       }
-      const result = await relayProtoContent(body.to, buildButtonsContent(body), body);
-      sendJson(res, 200, result);
+      const options = quotedKey(body) || {};
+      const ephemeral = getEphemeralExpiration(body.to);
+      if (ephemeral) options.ephemeralExpiration = ephemeral;
+      const sendingSocket = socket;
+      const result = await sendingSocket.sendMessage(body.to, buildButtonsContent(body), options);
+      if (sendingSocket === socket) cacheChatMessage(messageCache, result, maxMessageCacheSize);
+      sendJson(res, 200, { ok: true, id: result?.key?.id, key: result?.key });
       return;
     }
     if (req.method === "POST" && url.pathname === "/send/list") {
