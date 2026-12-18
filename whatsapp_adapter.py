@@ -2661,7 +2661,6 @@ class WhatsAppPlatformAdapter(Platform):
                 except Exception as exc:
                     logger.warning("获取 WhatsApp Gateway 状态失败: %s", exc)
                 log("WhatsApp 适配器已连接: %s", self._base_url)
-                self.__dict__.pop("_gateway_error_repeats", None)
                 await self._restart_health_monitor()
                 # Other plugins may finish registering after this adapter is created.
                 # Refresh here so legacy-prefix compatibility and command pre-ack see
@@ -2807,8 +2806,9 @@ class WhatsAppPlatformAdapter(Platform):
             logger.debug(message)
             self._status = PlatformStatus.ERROR
             return
+        repeats.pop(message, None)
         if len(repeats) >= 32:
-            repeats.clear()
+            repeats.pop(next(iter(repeats)))  # the oldest
         repeats[message] = (now, 0)
         logger.warning("%s%s", message, f"（此前 {skipped} 次相同错误已省略）" if skipped else "")
         try:

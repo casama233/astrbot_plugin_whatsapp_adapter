@@ -259,9 +259,9 @@ test("a short disconnect delays replies and keeps the messages that arrived mean
   const sent = async () => (await readFile(path.join(gateway.dir, "sent.jsonl"), "utf8").catch(() => ""))
     .trim().split("\n").filter(Boolean).map((line) => JSON.parse(line).payload.text);
   const seconds = () => Math.floor(Date.now() / 1000);
-  const offline = (id, messageTimestamp, fromMe = false) => {
+  const offline = (id, messageTimestamp, fromMe = false, type = "append") => {
     const payload = directMessage(id, id);
-    payload.type = "append";
+    payload.type = type;
     Object.assign(payload.messages[0], { messageTimestamp });
     payload.messages[0].key.fromMe = fromMe;
     return gateway.control({ op: "emit", event: "messages.upsert", payload });
@@ -281,6 +281,7 @@ test("a short disconnect delays replies and keeps the messages that arrived mean
   await offline("DURING-GAP", seconds());
   await offline("OLD-HISTORY", seconds() - 3600);
   await offline("OWN-ECHO", seconds(), true);
+  await offline("PREPENDED", seconds(), false, "prepend");
   await gateway.control({ op: "emit", event: "messages.upsert", payload: directMessage("LIVE", "LIVE") });
   await gateway.until(() => events.some((e) => e.messageId === "LIVE"), "the live message");
   assert.deepEqual(events.map((e) => e.messageId).filter(Boolean), ["DURING-GAP", "LIVE"]);
@@ -304,14 +305,18 @@ test("without a linked session a reply fails at once, and a long outage ends the
   assert.equal(outage.status, 503);
   assert.match(outage.error, /reconnecting/);
   assert.ok(outage.ms >= 250, `waited ${outage.ms} ms`);
+  for (const [route, body] of [["/send/reaction", { to: "x", messageId: "y" }], ["/group/info", { groupJid: GROUP }]]) {
+    const started = Date.now();
+    assert.equal((await gateway.post(route, body)).status, 503, route);
+    assert.ok(Date.now() - started < 250, `${route} waited`);
+  }
   await gateway.until(async () => (await (await gateway.request("/health")).json()).ready, "the reconnect");
+  await gateway.control({ op: "hold" });
   await close(401);
   const loggedOut = await send();
-  // The session reset may already have opened a new fixture socket.
-  if (loggedOut.status !== 200) {
-    assert.match(loggedOut.error, /not connected/);
-    assert.ok(loggedOut.ms < 250, `waited ${loggedOut.ms} ms`);
-  }
+  assert.equal(loggedOut.status, 503);
+  assert.match(loggedOut.error, /not connected/);
+  assert.ok(loggedOut.ms < 250, `waited ${loggedOut.ms} ms`);
 });
 
 test("event stream clients are capped, media keeps native previews and shutdown flushes unsaved credentials", { timeout: 20000 }, async (t) => {

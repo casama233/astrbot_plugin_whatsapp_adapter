@@ -19,6 +19,9 @@ test("only messages of a recent gap count as missed", () => {
   assert.equal(gap.expectsReconnect(), true);
   assert.equal(gap.missed(at(-60_000)), true, "a dead link is noticed late");
   assert.equal(gap.missed(at(-120_000)), false);
+  assert.equal(gap.missed(at(30_000)), true, "clocks differ a little");
+  assert.equal(gap.missed(at(90_000)), false);
+  assert.equal(gap.missed(undefined), false);
   assert.equal(gap.opened(), 5_000);
   assert.equal(gap.expectsReconnect(), false);
   assert.equal(gap.missed(at(-5_000)), true);

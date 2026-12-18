@@ -6,6 +6,9 @@ import { appendFile, mkdir } from 'node:fs/promises';
 import path from 'node:path';
 import { appendFileSync } from 'node:fs';
 let socketCount = 0;
+// After { op: 'hold' }, new sockets never finish connecting.
+let hold = false;
+if (process.env.WA_TEST_CONTROL === 'ipc') process.on('message', ({ op }) => { hold ||= op === 'hold'; });
 const deliveryKey = { id: 'fixture-send', remoteJid: '15550001@s.whatsapp.net', fromMe: true };
 let groupMetadataReply = { subject: 'Fixture Group', owner: '15550001@s.whatsapp.net',
   participants: [{ id: '15550001@s.whatsapp.net', admin: 'superadmin' }] };
@@ -45,6 +48,7 @@ export default function makeSocket({ auth, getMessage }) {
   };
   current = { socket, auth };
   setImmediate(async () => {
+    if (hold) return;
     if (process.env.WA_TEST_LOGIN_FLOW === 'qr-pairing') {
       ev.emit('connection.update', { isNewLogin: true });
     } else if (process.env.WA_TEST_LOGIN_FLOW?.startsWith('qr-expiry')) {

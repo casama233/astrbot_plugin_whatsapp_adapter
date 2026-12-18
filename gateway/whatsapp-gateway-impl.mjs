@@ -2547,11 +2547,14 @@ async function startSocket(opts = {}) {
       generation !== socketGeneration
       || socketForGeneration !== socket
     ) return;
-    for (const message of messages) {
+    // "append" carries history, our own sends and messages that waited on the
+    // server while the link was down. Only the last kind is new to AstrBot.
+    // Decide on arrival: handling a batch can outlast the catch-up window.
+    const fresh = type === "notify" ? messages : type === "append"
+      ? messages.filter((message) => !message?.key?.fromMe && linkGap.missed(message?.messageTimestamp))
+      : [];
+    for (const message of fresh) {
       if (generation !== socketGeneration || socketForGeneration !== socket) return;
-      // "append" carries history, our own sends and messages that waited on the
-      // server while the link was down. Only the last kind is new to AstrBot.
-      if (type !== "notify" && (message?.key?.fromMe || !linkGap.missed(message?.messageTimestamp))) continue;
       await routeIncomingMessage(message, generation, socketForGeneration).catch((error) =>
         log.warn({ error }, "message handling failed"),
       );
@@ -2985,9 +2988,13 @@ const server = createServer(async (req, res) => {
       }
       return;
     }
-    // A caller that gave up may send the reply again, so never send it late.
+    // Replies wait for a reconnect. Lookups, reactions and typing do not: their
+    // callers use short timeouts. A caller that gave up may send the reply
+    // again, so never send it late.
     const callerLeft = () => Boolean(req.socket?.destroyed);
-    const reconnectDeadline = Date.now() + reconnectWaitMs;
+    const waits = url.pathname === "/edit/text"
+      || (url.pathname.startsWith("/send/") && url.pathname !== "/send/reaction");
+    const reconnectDeadline = Date.now() + (waits ? reconnectWaitMs : 0);
     while (!(socket && ready) && linkGap.expectsReconnect() && !shuttingDown
       && !callerLeft() && Date.now() < reconnectDeadline) {
       await new Promise((resolve) => setTimeout(resolve, 100));

@@ -350,6 +350,13 @@ class GatewayErrorLogTests(unittest.TestCase):
             self.assertEqual(recorded, ["stream down", "restart failed"])
             self.assertEqual(log.warning.call_count, 2)
             self.assertEqual(inst._status, _PlatformStatus.ERROR)
+            for index in range(31):
+                inst._record_gateway_error(f"other {index}")
+            inst._record_gateway_error("restart failed")
+            self.assertEqual(recorded.count("restart failed"), 1)
+            self.assertEqual(len(inst._gateway_error_repeats), 32)
+            del recorded[2:]
+            inst._gateway_error_repeats = {"stream down": (clock.now, 99)}
             clock.now += module.GATEWAY_ERROR_REPEAT_SECONDS
             inst._record_gateway_error("stream down")
         self.assertIn("99", log.warning.call_args.args[-1])

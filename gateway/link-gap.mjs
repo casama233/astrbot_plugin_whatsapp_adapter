@@ -4,6 +4,7 @@
 const DETECTION_MARGIN_MS = 90_000; // A dead connection is noticed up to this late.
 const CATCH_UP_WINDOW_MS = 120_000;
 const MAX_MESSAGE_AGE_MS = 300_000;
+const CLOCK_SKEW_MS = 60_000;
 
 export function createLinkGap({ now = Date.now } = {}) {
   let established = false;
@@ -35,7 +36,8 @@ export function createLinkGap({ now = Date.now } = {}) {
     missed(timestampSeconds) {
       if (lostAt === null || (!down && now() - restoredAt > CATCH_UP_WINDOW_MS)) return false;
       const sentAt = Number(timestampSeconds) * 1000;
-      return sentAt >= Math.max(lostAt - DETECTION_MARGIN_MS, now() - MAX_MESSAGE_AGE_MS);
+      return sentAt >= Math.max(lostAt - DETECTION_MARGIN_MS, now() - MAX_MESSAGE_AGE_MS)
+        && sentAt <= now() + CLOCK_SKEW_MS;
     },
   };
 }
