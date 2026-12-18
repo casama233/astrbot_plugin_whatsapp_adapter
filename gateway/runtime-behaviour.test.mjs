@@ -311,8 +311,14 @@ test("without a linked session a reply fails at once, and a long outage ends the
     assert.ok(Date.now() - started < 250, `${route} waited`);
   }
   await gateway.until(async () => (await (await gateway.request("/health")).json()).ready, "the reconnect");
+  // Logged out while already reconnecting: no reconnect will follow.
   await gateway.control({ op: "hold" });
-  await close(401);
+  await close(428);
+  assert.match((await send()).error, /reconnecting/);
+  await gateway.until(async () => {
+    await close(401); // Ignored until the next socket exists.
+    return /not connected/.test((await send()).error);
+  }, "the logout");
   const loggedOut = await send();
   assert.equal(loggedOut.status, 503);
   assert.match(loggedOut.error, /not connected/);
