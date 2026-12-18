@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.2.57] - 2026-12-18
+
+- Fix a start race between the plugin page and the adapter that could leave two Gateways and an endless 401 loop after a reload.
+- Replies sent while WhatsApp reconnects now wait up to 15 seconds for it instead of failing, and messages that arrived during a short disconnect are delivered afterwards.
+- Quieter logs: per-message and handshake lines move to debug, a lasting fault is logged once per 5 minutes, and disconnects now show their reason and duration.
+- Update Baileys from 7.0.0 to 7.2.4, which includes security fixes. Existing logins are kept.
+- Send buttons as quick replies, because WhatsApp no longer shows the old button format, and read every kind of button reply.
+
 ## [0.2.56] - 2026-12-18
 
 - Convert local videos that WhatsApp phones cannot play (such as VP9, HEVC, AV1, 10-bit video or non-AAC audio) to H.264/AAC before sending. Previously only files above 100 MiB were converted, so a small VP9 video arrived as "this video file is no longer available".
