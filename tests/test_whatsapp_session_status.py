@@ -331,6 +331,38 @@ class AdapterPlatformStatusTests(unittest.TestCase):
         self.assertEqual(adapter._status, _PlatformStatus.ERROR)
 
 
+class GatewayErrorLogTests(unittest.TestCase):
+    def test_a_lasting_fault_is_logged_once_per_period(self) -> None:
+        module = _adapter_module()
+        inst = object.__new__(module.WhatsAppPlatformAdapter)  # as after a hot swap
+        recorded = []
+        inst.record_error = lambda message, _trace=None: recorded.append(message)
+        clock = _Clock()
+        log = Mock()
+        with (
+            patch.object(module, "PlatformStatus", _PlatformStatus),
+            patch.object(module, "logger", log),
+            patch.object(module.time, "monotonic", clock),
+        ):
+            for _ in range(100):
+                inst._record_gateway_error("stream down")
+                inst._record_gateway_error("restart failed")
+            self.assertEqual(recorded, ["stream down", "restart failed"])
+            self.assertEqual(log.warning.call_count, 2)
+            self.assertEqual(inst._status, _PlatformStatus.ERROR)
+            for index in range(31):
+                inst._record_gateway_error(f"other {index}")
+            inst._record_gateway_error("restart failed")
+            self.assertEqual(recorded.count("restart failed"), 1)
+            self.assertEqual(len(inst._gateway_error_repeats), 32)
+            del recorded[2:]
+            inst._gateway_error_repeats = {"stream down": (clock.now, 99)}
+            clock.now += module.GATEWAY_ERROR_REPEAT_SECONDS
+            inst._record_gateway_error("stream down")
+        self.assertIn("99", log.warning.call_args.args[-1])
+        self.assertEqual(len(recorded), 3)
+
+
 class _FakeGatewayClient:
     """HTTP client stand-in: a reachable Gateway with a scripted account state."""
 

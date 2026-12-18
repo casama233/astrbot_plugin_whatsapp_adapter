@@ -252,6 +252,79 @@ test("rejected direct messages reach SSE clients without sender or text", { time
   assert.doesNotMatch(JSON.stringify(events), /15559876543|secret body|Stranger/);
 });
 
+test("a short disconnect delays replies and keeps the messages that arrived meanwhile", { timeout: 30000 }, async (t) => {
+  const gateway = await startGateway(t);
+  const { events } = await gateway.openEvents();
+  assert.equal((await gateway.post("/config", { dmPolicy: "open", groupPolicy: "disabled", markOnline: false })).status, 200);
+  const sent = async () => (await readFile(path.join(gateway.dir, "sent.jsonl"), "utf8").catch(() => ""))
+    .trim().split("\n").filter(Boolean).map((line) => JSON.parse(line).payload.text);
+  const seconds = () => Math.floor(Date.now() / 1000);
+  const offline = (id, messageTimestamp, fromMe = false, type = "append") => {
+    const payload = directMessage(id, id);
+    payload.type = type;
+    Object.assign(payload.messages[0], { messageTimestamp });
+    payload.messages[0].key.fromMe = fromMe;
+    return gateway.control({ op: "emit", event: "messages.upsert", payload });
+  };
+  await offline("BEFORE-GAP", seconds());
+  await gateway.control({ op: "emit", event: "connection.update", payload: {
+    connection: "close", lastDisconnect: { error: { message: "Connection Terminated", output: { statusCode: 428 } } } } });
+
+  const send = (text, signal = AbortSignal.timeout(20000)) => gateway.request("/send/text", {
+    method: "POST", body: JSON.stringify({ to: "15550001@s.whatsapp.net", text }), signal });
+  const waiting = send("waited");
+  await assert.rejects(send("abandoned", AbortSignal.timeout(300)));
+  assert.deepEqual(await sent(), []);
+  assert.equal((await waiting).status, 200);
+  assert.deepEqual(await sent(), ["waited"]);
+
+  await offline("DURING-GAP", seconds());
+  await offline("OLD-HISTORY", seconds() - 3600);
+  await offline("OWN-ECHO", seconds(), true);
+  await offline("PREPENDED", seconds(), false, "prepend");
+  await gateway.control({ op: "emit", event: "messages.upsert", payload: directMessage("LIVE", "LIVE") });
+  await gateway.until(() => events.some((e) => e.messageId === "LIVE"), "the live message");
+  assert.deepEqual(events.map((e) => e.messageId).filter(Boolean), ["DURING-GAP", "LIVE"]);
+
+  assert.match(gateway.output(), /"reason":"Connection Terminated"/);
+  assert.match(gateway.output(), /"downtimeMs":\d+,"msg":"WhatsApp connection restored"/);
+  assert.doesNotMatch(gateway.output(), /15559876543/);
+});
+
+test("without a linked session a reply fails at once, and a long outage ends the wait", { timeout: 30000 }, async (t) => {
+  const gateway = await startGateway(t, { WA_RECONNECT_WAIT_MS: "300" });
+  const close = (statusCode) => gateway.control({ op: "emit", event: "connection.update", payload: {
+    connection: "close", lastDisconnect: { error: { message: "closed", output: { statusCode } } } } });
+  const send = async () => {
+    const started = Date.now();
+    const response = await gateway.post("/send/text", { to: "15550001@s.whatsapp.net", text: "x" });
+    return { status: response.status, error: (await response.json()).error, ms: Date.now() - started };
+  };
+  await close(428);
+  const outage = await send();
+  assert.equal(outage.status, 503);
+  assert.match(outage.error, /reconnecting/);
+  assert.ok(outage.ms >= 250, `waited ${outage.ms} ms`);
+  for (const [route, body] of [["/send/reaction", { to: "x", messageId: "y" }], ["/group/info", { groupJid: GROUP }]]) {
+    const started = Date.now();
+    assert.equal((await gateway.post(route, body)).status, 503, route);
+    assert.ok(Date.now() - started < 250, `${route} waited`);
+  }
+  await gateway.until(async () => (await (await gateway.request("/health")).json()).ready, "the reconnect");
+  // Logged out while already reconnecting: no reconnect will follow.
+  await gateway.control({ op: "hold" });
+  await close(428);
+  assert.match((await send()).error, /reconnecting/);
+  await gateway.until(async () => {
+    await close(401); // Ignored until the next socket exists.
+    return /not connected/.test((await send()).error);
+  }, "the logout");
+  const loggedOut = await send();
+  assert.equal(loggedOut.status, 503);
+  assert.match(loggedOut.error, /not connected/);
+  assert.ok(loggedOut.ms < 250, `waited ${loggedOut.ms} ms`);
+});
+
 test("event stream clients are capped, media keeps native previews and shutdown flushes unsaved credentials", { timeout: 20000 }, async (t) => {
   const gateway = await startGateway(t, { WA_MAX_SSE_CLIENTS: "1" });
   const first = await gateway.openEvents();
