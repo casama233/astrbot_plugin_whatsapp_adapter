@@ -245,6 +245,7 @@ except Exception:
     pass
 
 GATEWAY_MEDIA_MAX_MB = 50
+GATEWAY_ERROR_REPEAT_SECONDS = 300
 GATEWAY_MEDIA_MESSAGE_MAX_MB = 100
 GATEWAY_DOCUMENT_MAX_MB = 2048
 GATEWAY_AUDIO_MAX_MB = 16
@@ -1670,7 +1671,8 @@ class WhatsAppPlatformAdapter(Platform):
         if is_legacy_command:
             event.is_at_or_wake_command = True
             event.is_wake = True
-        logger.info(
+        # AstrBot's event bus already reports every message at info.
+        logger.debug(
             "Committing WhatsApp event: session=%s sender=%s raw_sender=%s message_id=%s text_len=%s self_mentioned=%s reply_to_self=%s is_private=%s is_command=%s legacy_command=%s",
             message.session_id,
             getattr(message.sender, "user_id", None),
@@ -2659,6 +2661,7 @@ class WhatsAppPlatformAdapter(Platform):
                 except Exception as exc:
                     logger.warning("获取 WhatsApp Gateway 状态失败: %s", exc)
                 log("WhatsApp 适配器已连接: %s", self._base_url)
+                self.__dict__.pop("_gateway_error_repeats", None)
                 await self._restart_health_monitor()
                 # Other plugins may finish registering after this adapter is created.
                 # Refresh here so legacy-prefix compatibility and command pre-ack see
@@ -2794,7 +2797,20 @@ class WhatsAppPlatformAdapter(Platform):
         return state
 
     def _record_gateway_error(self, message: str, exc_info: BaseException | None = None) -> None:
-        logger.warning(message)
+        # The run loop retries every few seconds, so one lasting fault would
+        # otherwise repeat the same warning and traceback without end.
+        repeats = self.__dict__.setdefault("_gateway_error_repeats", {})
+        now = time.monotonic()
+        last_logged, skipped = repeats.get(message, (None, 0))
+        if last_logged is not None and now - last_logged < GATEWAY_ERROR_REPEAT_SECONDS:
+            repeats[message] = (last_logged, skipped + 1)
+            logger.debug(message)
+            self._status = PlatformStatus.ERROR
+            return
+        if len(repeats) >= 32:
+            repeats.clear()
+        repeats[message] = (now, 0)
+        logger.warning("%s%s", message, f"（此前 {skipped} 次相同错误已省略）" if skipped else "")
         try:
             self.record_error(message, traceback.format_exc() if exc_info else "")
         except Exception:

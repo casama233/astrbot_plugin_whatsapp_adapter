@@ -23,6 +23,7 @@ import {
   reconnectDelayMs,
   sessionDirectory,
 } from "./session-lifecycle.mjs";
+import { createLinkGap } from "./link-gap.mjs";
 import {
   allowedByIdentityList,
   normalizeGroupAllowlistValue,
@@ -104,7 +105,12 @@ const inboundMediaIdleTimeoutMs = envDurationMs("WA_INBOUND_MEDIA_IDLE_TIMEOUT_M
 const inboundMediaTotalTimeoutMs = envDurationMs("WA_INBOUND_MEDIA_TOTAL_TIMEOUT_MS", 900000, 30000, 3600000);
 const maxSseBufferedBytes = Math.max(65536, Math.min(Number.parseInt(process.env.WA_MAX_SSE_BUFFER_BYTES || "1048576", 10) || 1048576, 8388608));
 
+const reconnectWaitMs = envDurationMs("WA_RECONNECT_WAIT_MS", 15000, 100, 25000);
+
 const log = pino({ level: logLevel });
+// Baileys reports every handshake step at info. Show those only when debugging.
+const baileysLog = log.child({}, { level: log.isLevelEnabled("debug") ? logLevel : log.isLevelEnabled("warn") ? "warn" : logLevel });
+const linkGap = createLinkGap();
 const sseClients = new Set();
 const seenIncomingMessages = new Map();
 const maxSeenIncomingMessages = 2000;
@@ -495,7 +501,7 @@ async function loadLidMappingsFromDisk() {
     log.warn({ error }, "failed to load full-JID identity mappings from disk");
   }
   if (legacyLoaded || fullJidLoaded) {
-    log.info(
+    log.debug(
       { legacyLoaded, fullJidLoaded },
       "loaded lid→pn mappings from disk on startup",
     );
@@ -692,7 +698,7 @@ async function refreshAllowlistLidMappings(reason = "manual") {
     const lid = await resolvePnToLid(pnJid);
     if (lid) resolved++;
   }
-  if (resolved) log.info({ reason, resolved, count: pnJids.length }, "refreshed allowlist LID mappings");
+  if (resolved) log.debug({ reason, resolved, count: pnJids.length }, "refreshed allowlist LID mappings");
   return resolved;
 }
 
@@ -1754,7 +1760,7 @@ async function handleIncomingMessage(
     if (retry.allowed || retry.senderPhone) allowedResult = retry;
   }
   if (!isGroup) {
-    log.info(
+    log.debug(
       {
         chatJid,
         senderJid,
@@ -1787,7 +1793,6 @@ async function handleIncomingMessage(
         reason: allowedResult.reason,
         dmPolicy: runtimeConfig.dmPolicy,
         groupPolicy: runtimeConfig.groupPolicy,
-        allowFrom: runtimeConfig.allowFrom,
         allowFromCount: (runtimeConfig.allowFrom || []).length,
       },
       "rejected inbound WhatsApp message",
@@ -1850,7 +1855,7 @@ async function handleIncomingMessage(
   }
   const contextInfo = contextInfoFromMessage(primary.message);
   const quotedInfo = quotedInfoFromContext(contextInfo);
-  log.info(
+  log.debug(
     {
       chatJid,
       senderJid,
@@ -2149,6 +2154,7 @@ function invalidateCurrentSocket() {
   }
   socket = null;
   ready = false;
+  linkGap.forget();
   stopPresenceTimer();
   clearAlbumBuffers();
 }
@@ -2262,6 +2268,7 @@ async function startSocket(opts = {}) {
     }
   }
   socket = null;
+  if (ready) linkGap.lost();
   ready = false;
   latestQr = null;
   latestQrDataUrl = null;
@@ -2283,7 +2290,7 @@ async function startSocket(opts = {}) {
   const socketForGeneration = makeWASocket({
     auth: state,
     printQRInTerminal: false,
-    logger: log,
+    logger: baileysLog,
     markOnlineOnConnect: Boolean(runtimeConfig.markOnline),
     browser: Browsers.macOS("Chrome"),
     syncFullHistory: false,
@@ -2446,6 +2453,8 @@ async function startSocket(opts = {}) {
       consecutiveFreshAuthFailures = 0;
       transientReconnectAttempt = 0;
       ready = true;
+      const downtimeMs = linkGap.opened();
+      if (downtimeMs !== null) log.info({ downtimeMs }, "WhatsApp connection restored");
       latestQr = null;
       latestQrDataUrl = null;
       lastError = null;
@@ -2488,6 +2497,8 @@ async function startSocket(opts = {}) {
         return;
       }
       connectionStatus = kind === "auth_invalid" ? "session_invalid" : "disconnected";
+      if (kind === "auth_invalid") linkGap.forget();
+      else linkGap.lost();
       if (kind === "auth_invalid") {
         selfJid = null;
         selfLid = null;
@@ -2514,7 +2525,7 @@ async function startSocket(opts = {}) {
           }
         }, jitteredDelay);
         log.warn(
-          { statusCode, attempt: transientReconnectAttempt, retryInMs: jitteredDelay },
+          { statusCode, reason: errorMsg, attempt: transientReconnectAttempt, retryInMs: jitteredDelay },
           "transient disconnect; reconnect scheduled with backoff",
         );
       } else {
@@ -2535,10 +2546,12 @@ async function startSocket(opts = {}) {
     if (
       generation !== socketGeneration
       || socketForGeneration !== socket
-      || type !== "notify"
     ) return;
     for (const message of messages) {
       if (generation !== socketGeneration || socketForGeneration !== socket) return;
+      // "append" carries history, our own sends and messages that waited on the
+      // server while the link was down. Only the last kind is new to AstrBot.
+      if (type !== "notify" && (message?.key?.fromMe || !linkGap.missed(message?.messageTimestamp))) continue;
       await routeIncomingMessage(message, generation, socketForGeneration).catch((error) =>
         log.warn({ error }, "message handling failed"),
       );
@@ -2972,8 +2985,18 @@ const server = createServer(async (req, res) => {
       }
       return;
     }
+    // A caller that gave up may send the reply again, so never send it late.
+    const callerLeft = () => Boolean(req.socket?.destroyed);
+    const reconnectDeadline = Date.now() + reconnectWaitMs;
+    while (!(socket && ready) && linkGap.expectsReconnect() && !shuttingDown
+      && !callerLeft() && Date.now() < reconnectDeadline) {
+      await new Promise((resolve) => setTimeout(resolve, 100));
+    }
+    if (callerLeft()) return;
     if (!socket || !ready) {
-      sendJson(res, 503, { error: "WhatsApp is not connected. Scan the QR code in Gateway logs." });
+      sendJson(res, 503, { error: linkGap.expectsReconnect()
+        ? "WhatsApp is reconnecting. Try again shortly."
+        : "WhatsApp is not connected. Scan the QR code in Gateway logs." });
       return;
     }
     if (req.method === "POST" && url.pathname === "/group/info") {
