@@ -1,0 +1,13 @@
+{
+  "version": "0.2.57",
+  "previous_version": "0.2.56",
+  "date": "2026-12-18",
+  "commit_subject": "stay reachable across disconnects and update Baileys to 7.2.4",
+  "notes": [
+    "Fix a start race between the plugin page and the adapter that could leave two Gateways and an endless 401 loop after a reload.",
+    "Replies sent while WhatsApp reconnects now wait up to 15 seconds for it instead of failing, and messages that arrived during a short disconnect are delivered afterwards.",
+    "Quieter logs: per-message and handshake lines move to debug, a lasting fault is logged once per 5 minutes, and disconnects now show their reason and duration.",
+    "Update Baileys from 7.0.0 to 7.2.4, which includes security fixes. Existing logins are kept.",
+    "Send buttons as quick replies, because WhatsApp no longer shows the old button format, and read every kind of button reply."
+  ]
+}
